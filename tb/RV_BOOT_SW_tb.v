@@ -5,9 +5,9 @@
 //   1. the boot load happens once, with the core held in reset;
 //   2. the code SRAM holds the first 2 KB of the flash word for word;
 //   3. UART0 prints exactly the expected transcript: the resident banner,
-//      overlay 0, overlay 1 (whose DMA copy and zero passed), then idle
-//      - which means both overlays came off the flash by DMA with good
-//      CRCs and chained;
+//      overlay 0, overlay 1 (whose DMA copy and zero passed), overlay 2
+//      (whose Xicrc instruction checks matched), then idle - which means
+//      the overlays came off the flash by DMA with good CRCs and chained;
 //   4. no trap parked the chip (GPIO OUT [15:8] stays 0), the os
 //      heartbeat kept flipping GPIO 0, and overlay 1 blipped GPIO 1.
 // Prints "PASS <n> checks" or "FAIL ...".
@@ -55,11 +55,12 @@ module RV_BOOT_SW_tb;
     always @(w_GPIO_Out[1]) if (!r_Rst) n_Blip = n_Blip + 1;
 
     /* 3. UART0 receiver */
-    localparam N_TEXT = 49;
+    localparam N_TEXT = 63;
     localparam [8*N_TEXT-1:0] c_TEXT = {
         "monitor+os",   8'h0D, 8'h0A,
         "ovl0: hello",  8'h0D, 8'h0A,
         "ovl1: dma ok", 8'h0D, 8'h0A,
+        "ovl2: crc ok", 8'h0D, 8'h0A,
         "os: idle",     8'h0D, 8'h0A };
     reg [8*N_TEXT-1:0] r_Text = 0;
     integer n_Chars = 0, i;

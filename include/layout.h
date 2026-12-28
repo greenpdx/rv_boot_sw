@@ -97,6 +97,8 @@ struct rv_api {
     int      (*dma_copy)(void *dst, const void *src, uint32_t len);
     int      (*dma_zero)(void *dst, uint32_t len);
     void     (*ovl_next)(uint32_t idx);    /* run overlay idx after this one */
+    uint32_t (*dir_len)(uint32_t idx);     /* overlay idx's loaded length, 0 if none */
+    uint32_t (*dir_crc)(uint32_t idx);     /* and its CRC-16 from the directory */
 };
 
 typedef int (*ovl_entry_t)(const struct rv_api *api);

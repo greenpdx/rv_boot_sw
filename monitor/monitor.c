@@ -83,9 +83,13 @@ static void ovl_next(uint32_t idx)
     g_next = idx + 1u;
 }
 
+static uint32_t dir_len(uint32_t idx);
+static uint32_t dir_crc(uint32_t idx);
+
 const struct rv_api API = {
     uart_putc, uart_puts, uart_putx, uart_getc,
     time_us, sleep_us, dma_copy, dma_zero, ovl_next,
+    dir_len, dir_crc,
 };
 
 /* ---- the boot check ---- */
@@ -117,6 +121,16 @@ static struct {
     uint32_t magic, count;
     struct dir_ent e[N_OVL_MAX];
 } dir;
+
+static uint32_t dir_len(uint32_t idx)
+{
+    return idx < dir.count ? dir.e[idx].len : 0;
+}
+
+static uint32_t dir_crc(uint32_t idx)
+{
+    return idx < dir.count ? dir.e[idx].crc : 0;
+}
 
 int dir_load(void)
 {

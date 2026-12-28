@@ -12,7 +12,7 @@ OBJCOPY = $(CROSS)objcopy
 OBJDUMP = $(CROSS)objdump
 CFLAGS  = -Os -std=c11 -Wall -Wextra -ffreestanding -fno-builtin -nostdlib -Iinclude
 
-OVLS = build/ovl_hello.bin build/ovl_dma.bin
+OVLS = build/ovl_hello.bin build/ovl_dma.bin build/ovl_crc.bin
 
 all: build/boot_flash.hex
 

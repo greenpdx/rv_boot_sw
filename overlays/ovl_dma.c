@@ -32,5 +32,6 @@ int ovl_main(const struct rv_api *api)
         return 1;
     }
     api->puts("ovl1: dma ok\r\n");
+    api->ovl_next(2);
     return 0;
 }

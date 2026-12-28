@@ -49,7 +49,7 @@ What is here instead, optimized for this RTL:
 include/layout.h     the memory and flash plan, the API an overlay gets
 monitor/             start.S, monitor.c, link.ld (resident, 1,280 B cap)
 os/                  os.c, the scheduler
-overlays/            ovl_hello.c, ovl_dma.c, link.ld (768 B cap each)
+overlays/            ovl_hello.c, ovl_dma.c, ovl_crc.c, link.ld (768 B cap each)
 tools/
   mk_boot_flash.py   resident + directory + overlays -> boot_flash.hex
   run_tb.sh          the board test, against the RV_Boot RTL
@@ -89,9 +89,19 @@ int ovl_main(const struct rv_api *api)
 ```
 
 `struct rv_api` (in `layout.h`) is the monitor handing the overlay its
-console, `mtime`, and the DMA (`dma_copy`, `dma_zero` — word aligned).
-Overlays have no `.data` or `.bss` (the linker refuses them); they own the
-scratch area and the stack while they run.
+console, `mtime`, the DMA (`dma_copy`, `dma_zero` — word aligned), and a
+view of the overlay directory (`dir_len`, `dir_crc`). Overlays have no
+`.data` or `.bss` (the linker refuses them); they own the scratch area
+and the stack while they run.
+
+The three demo overlays: `ovl_hello` prints and chains; `ovl_dma` runs a
+DMA copy-and-zero self check in the scratch area; `ovl_crc` exercises the
+chip's Xicrc custom instruction (`crc rd, rs1, rs2`, custom-0, emitted
+with `.insn` — only the byte form is decoded) against the published
+check value ("123456789" gives 0x29B1), then sums **its own loaded
+image** with the instruction and compares with its directory entry — the
+same CRC the DMA's engine checked as it loaded it, so the instruction,
+the DMA hardware and the build tool all have to agree.
 
 ## Build and test
 
@@ -110,19 +120,19 @@ make size            # where the bytes went
 ```
 
 The board test boots the flash image on `RV_SYSTEM`, and checks the boot
-load, the code SRAM against the flash, the exact UART transcript
-(resident banner, overlay 0, overlay 1's DMA copy-and-zero check, idle),
-that no trap parked the chip, the heartbeat, and overlay 1's GPIO blip:
+load, the code SRAM against the flash, the exact UART transcript, that
+no trap parked the chip, the heartbeat, and overlay 1's GPIO blip:
 
 ```
 monitor+os
 ovl0: hello
 ovl1: dma ok
+ovl2: crc ok
 os: idle
 ```
 
-Today the resident image uses 1,176 of its 1,280 bytes; the two overlays
-use 76 and 284 of 768.
+Today the resident image uses 1,260 of its 1,280 bytes; the three
+overlays use 76, 304 and 264 of 768.
 
 ## License
 
