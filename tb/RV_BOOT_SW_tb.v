@@ -1,0 +1,128 @@
+// RV_BOOT_SW_tb
+// The whole board (RV_SYSTEM from the RV_Boot repo) runs the real stack:
+// the flash holds build/boot_flash.hex (resident image, overlay
+// directory, two overlays). Checks that
+//   1. the boot load happens once, with the core held in reset;
+//   2. the code SRAM holds the first 2 KB of the flash word for word;
+//   3. UART0 prints exactly the expected transcript: the resident banner,
+//      overlay 0, overlay 1 (whose DMA copy and zero passed), then idle
+//      - which means both overlays came off the flash by DMA with good
+//      CRCs and chained;
+//   4. no trap parked the chip (GPIO OUT [15:8] stays 0), the os
+//      heartbeat kept flipping GPIO 0, and overlay 1 blipped GPIO 1.
+// Prints "PASS <n> checks" or "FAIL ...".
+`timescale 1ns / 1ps
+module RV_BOOT_SW_tb;
+    localparam P_BIT = 16;                  // clocks per UART bit
+    reg r_Clk = 1'b0, r_Rst = 1'b1;
+    always #2.5 r_Clk = ~r_Clk;             // 200 MHz
+
+    wire w_Done, w_TX;
+    wire [15:0] w_GPIO_Out, w_GPIO_OE;
+
+    RV_SYSTEM #(.P_FLASH_INIT("build/boot_flash.hex")) dut (
+        .i_Clk(r_Clk), .i_Rst(r_Rst), .o_Boot_Done(w_Done),
+        .i_GPIO_In(16'h0), .o_GPIO_Out(w_GPIO_Out), .o_GPIO_OE(w_GPIO_OE),
+        .i_UART0_RX(1'b1), .i_UART0_CTS_N(1'b0), .o_UART0_TX(w_TX), .o_UART0_RTS_N(),
+        .i_UART1_RX(1'b1), .i_UART1_CTS_N(1'b0), .o_UART1_TX(), .o_UART1_RTS_N(),
+        .i_SPI_MISO(1'b0), .o_SPI_SCK(), .o_SPI_MOSI(),
+        .i_Debug_En(1'b0)
+    );
+    defparam dut.u_chip.u_soc.P_BOOT_DELAY = 20'd10;
+    defparam dut.u_chip.u_soc.P_UART_DIV   = P_BIT - 1;
+
+    integer n_Checks = 0, n_Fail = 0;
+    task check(input ok, input [8*64-1:0] what);
+        begin
+            n_Checks = n_Checks + 1;
+            if (!ok) begin
+                n_Fail = n_Fail + 1;
+                $display("FAIL: %0s", what);
+            end
+        end
+    endtask
+
+    /* 1. the boot load: one flash command before o_Boot_Done */
+    integer n_CS_Boot = 0;
+    always @(negedge dut.w_Flash_CS_N) if (!w_Done) n_CS_Boot = n_CS_Boot + 1;
+    reg r_Core_Ran_Early = 1'b0;
+    always @(posedge r_Clk)
+        if (!w_Done && !r_Rst && dut.u_chip.u_soc.u_core.w_MEM_Valid) r_Core_Ran_Early <= 1'b1;
+
+    /* 4. GPIO: heartbeat and the overlay blip; the trap park code */
+    integer n_HB = 0, n_Blip = 0;
+    always @(w_GPIO_Out[0]) if (!r_Rst) n_HB = n_HB + 1;
+    always @(w_GPIO_Out[1]) if (!r_Rst) n_Blip = n_Blip + 1;
+
+    /* 3. UART0 receiver */
+    localparam N_TEXT = 49;
+    localparam [8*N_TEXT-1:0] c_TEXT = {
+        "monitor+os",   8'h0D, 8'h0A,
+        "ovl0: hello",  8'h0D, 8'h0A,
+        "ovl1: dma ok", 8'h0D, 8'h0A,
+        "os: idle",     8'h0D, 8'h0A };
+    reg [8*N_TEXT-1:0] r_Text = 0;
+    integer n_Chars = 0, i;
+    reg [7:0] r_Ch;
+    initial begin
+        @(negedge r_Rst);
+        forever begin
+            @(negedge w_TX);
+            repeat (P_BIT + P_BIT / 2) @(posedge r_Clk);
+            for (i = 0; i < 8; i = i + 1) begin
+                r_Ch[i] = w_TX;
+                repeat (P_BIT) @(posedge r_Clk);
+            end
+            r_Text  = {r_Text[8*(N_TEXT-1)-1:0], r_Ch};
+            n_Chars = n_Chars + 1;
+        end
+    end
+
+    reg [31:0] r_Word;
+    integer w, n_Bad;
+
+    initial begin
+        repeat (5) @(posedge r_Clk);
+        r_Rst = 1'b0;
+
+        fork : boot
+            @(posedge w_Done) disable boot;
+            begin repeat (200000) @(posedge r_Clk); disable boot; end
+        join
+        check(w_Done, "o_Boot_Done never went high");
+        check(n_CS_Boot == 1, "the boot load was not exactly one flash command");
+        check(!r_Core_Ran_Early, "the core ran before boot was done");
+
+        /* 2. code SRAM against the flash */
+        n_Bad = 0;
+        for (w = 0; w < 512; w = w + 1) begin
+            r_Word = {dut.u_flash.r_Mem[4*w+3], dut.u_flash.r_Mem[4*w+2],
+                      dut.u_flash.r_Mem[4*w+1], dut.u_flash.r_Mem[4*w]};
+            if (dut.u_chip.u_soc.u_code.u_m.mem[w] !== r_Word) begin
+                if (n_Bad < 4) $display("  word %0d: SRAM %h flash %h", w,
+                                        dut.u_chip.u_soc.u_code.u_m.mem[w], r_Word);
+                n_Bad = n_Bad + 1;
+            end
+        end
+        check(n_Bad == 0, "the code SRAM differs from the flash");
+
+        /* 3. the transcript, then a little more for anything extra */
+        fork : text
+            wait (n_Chars >= N_TEXT) disable text;
+            begin repeat (1500000) @(posedge r_Clk); disable text; end
+        join
+        repeat (20 * P_BIT) @(posedge r_Clk);
+        check(n_Chars == N_TEXT, "UART0 did not send exactly the transcript length");
+        check(r_Text == c_TEXT, "UART0 transcript is wrong");
+        $display("UART0: %0d characters", n_Chars);
+
+        /* 4. GPIO */
+        check(w_GPIO_Out[15:8] == 8'h0, "a trap parked the chip (code on GPIO [15:8])");
+        check(n_HB >= 3, "the os heartbeat did not keep flipping GPIO 0");
+        check(n_Blip >= 1, "overlay 1 never blipped GPIO 1");
+
+        if (n_Fail == 0) $display("PASS %0d checks", n_Checks);
+        else             $display("FAIL %0d of %0d checks", n_Fail, n_Checks);
+        $finish;
+    end
+endmodule
