@@ -36,7 +36,12 @@ What is here instead, optimized for this RTL:
   pulls each one into the 768-byte overlay area with DMA channel 0
   (`FLASH_RD`, CRC on). The CPU never touches a flash byte after boot, and
   the DMA's own CRC-16 hardware checks every overlay against the
-  directory as a free side effect of the copy.
+  directory as a free side effect of the copy. The plain boot gets the
+  same treatment: the monitor re-reads the boot image by DMA **onto the
+  same address** — every byte written is the byte already there, so the
+  running code never changes under the core — and compares the CRC that
+  came out with the one in the image's last word (`boot_check`). The
+  checkless SPI loader ends up checked after the fact.
 
 ## Layout
 
@@ -116,7 +121,7 @@ ovl1: dma ok
 os: idle
 ```
 
-Today the resident image uses 1,080 of its 1,280 bytes; the two overlays
+Today the resident image uses 1,176 of its 1,280 bytes; the two overlays
 use 76 and 284 of 768.
 
 ## License

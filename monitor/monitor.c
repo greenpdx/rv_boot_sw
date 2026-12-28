@@ -88,6 +88,28 @@ const struct rv_api API = {
     time_us, sleep_us, dma_copy, dma_zero, ovl_next,
 };
 
+/* ---- the boot check ---- */
+
+/* The SPI loader checked nothing. Read the same first 2 KB of the flash
+   again with the DMA, onto the same address: every byte written is the
+   byte already there (the snoop refetch sees identical code), and the
+   DMA's CRC sums the whole image on the way. The image's last word holds
+   the CRC-16 of its first 2,044 bytes (tools/mk_boot_flash.py put it
+   there), so the plain boot becomes a checked one. */
+int boot_check(void)
+{
+    int rc = dma_run(0, 0, CODE_BYTES - 4, DMA_FLASH_RD | DMA_CRC_ON);
+    if (rc)
+        return 0x20 | rc;
+    /* the CRC word at code 0x7FC; the empty asm keeps the compiler from
+       seeing a constant address near zero and warning about it */
+    volatile uint32_t *crc_word;
+    __asm__ ("" : "=r"(crc_word) : "0"(CODE_BYTES - 4));
+    if ((DMA_CRC & 0xFFFFu) != *crc_word)
+        return 0x400;
+    return 0;
+}
+
 /* ---- the overlay directory and loader ---- */
 
 struct dir_ent { uint32_t off, len, crc, id; };

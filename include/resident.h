@@ -9,6 +9,12 @@ void     uart_puts(const char *s);
 void     uart_putx(uint32_t v);
 uint32_t time_us(void);
 
+/* Re-read the boot image from flash onto itself with the DMA, CRC on,
+   and compare with the CRC in the image's last word: the plain SPI
+   loader boot, checked after the fact. 0 for good, 0x2x (DMA error x)
+   or 0x400 (CRC mismatch). */
+int  boot_check(void);
+
 /* Load the overlay directory from flash into RAM with the DMA.
    0 for good, otherwise an error code for uart_putx. */
 int  dir_load(void);

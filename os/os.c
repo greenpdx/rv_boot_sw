@@ -18,9 +18,11 @@ void main(void)
 
     uart_puts("monitor+os\r\n");
 
-    int rc = dir_load();
+    int rc = boot_check();
+    if (!rc)
+        rc = dir_load();
     if (rc) {
-        uart_puts("dir err ");
+        uart_puts("boot err ");
         uart_putx((uint32_t)rc);
         uart_puts("\r\n");
         for (;;) ;

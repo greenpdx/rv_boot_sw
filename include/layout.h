@@ -19,7 +19,12 @@
  *                         of their own (overlays/link.ld refuses them).
  *   0x1_0400 to 0x1_07FF  the stack, 1 KB, grows down from 0x1_0800
  * Flash (the simulated RV_SPI_FLASH is 64 KB)
- *   0x0000  the resident image, 2,048 bytes, what RV_SPI_LOADER loads
+ *   0x0000  the resident image, 2,048 bytes, what RV_SPI_LOADER loads.
+ *           Its last word (code address 0x7FC) is the CRC-16 of its
+ *           first 2,044 bytes: the loader checks nothing, so the monitor
+ *           re-reads these bytes by DMA onto the same address, CRC on,
+ *           and compares (boot_check). The rewrite is of identical
+ *           bytes, so the running code never changes under the core.
  *   0x0800  overlay directory: magic "RVOV", count, then for each overlay
  *           {flash offset, length, CRC-16, id}, four words each
  *   0x0900  the overlay images, word aligned, CRC-16/CCITT-FALSE each
