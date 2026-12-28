@@ -91,7 +91,10 @@ scratch area and the stack while they run.
 ## Build and test
 
 You need the RISC-V GNU toolchain (`riscv64-unknown-elf-gcc`), Python 3,
-and Icarus Verilog for the board test. The chip is
+and Icarus Verilog for the board test — without one on the PATH,
+`make test` ships the testbench, the flash image and the RTL into a
+docker container that has it (`CONTAINER`, `librelane_server` by
+default) and runs there. The chip is
 RV32IMA_Zicsr_Zicntr_Zba_Zbb_Zbs (plus the Xicrc CRC instruction, unused
 here); set `MARCH` smaller for an older toolchain.
 
