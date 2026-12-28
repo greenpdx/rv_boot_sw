@@ -17,15 +17,11 @@ _start:
     .option norelax
     la      gp, __global_pointer$
     .option pop
-    la      t1, __bss_start
-    la      t2, __bss_end
-1:  bgeu    t1, t2, 2f
-    sw      zero, 0(t1)
-    addi    t1, t1, 4
+    /* no .bss clear: every resident static is written before it is read
+       (dir whole by the DMA in dir_load, g_next in main) */
+    call    main
+1:  wfi                             /* main never returns; just in case */
     j       1b
-2:  call    main
-3:  wfi                             /* main never returns; just in case */
-    j       3b
 
     .balign 4
 trap_vec:

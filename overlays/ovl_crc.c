@@ -34,15 +34,16 @@ int ovl_main(const struct rv_api *api)
     if (crc != 0x29B1u)
         bad = 1;
 
-    uint32_t len = api->dir_len(SELF);
+    const uint32_t *e = api->dir_ent(SELF);  /* {off, len, crc, id} */
     /* the empty asm keeps the compiler from seeing a load through a
        constant address near zero and warning about it */
     const volatile uint8_t *base;
     __asm__ ("" : "=r"(base) : "0"(OVL_BASE));
     crc = 0xFFFFu;
-    for (uint32_t i = 0; i < len; i++)
-        crc = crc_byte(crc, base[i]);
-    if (len == 0 || crc != api->dir_crc(SELF))
+    if (e)
+        for (uint32_t i = 0; i < e[1]; i++)
+            crc = crc_byte(crc, base[i]);
+    if (!e || crc != e[2])
         bad = 1;
 
     if (bad) {

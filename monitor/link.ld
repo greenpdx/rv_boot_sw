@@ -1,5 +1,5 @@
 /* link.ld  the resident image (monitor + os): code and rodata in the
-   first 1,280 bytes of the code SRAM (the overlay area starts at 0x500,
+   first kilobyte of the code SRAM (the overlay area starts at 0x400,
    include/layout.h), .bss in the first 768 bytes of the data SRAM. No
    .data: the loader copies nothing, so initialized statics are refused
    here. The stack grows down from 0x1_0800 (start.S). */
@@ -8,7 +8,7 @@ ENTRY(_start)
 
 MEMORY
 {
-    CODE (rx) : ORIGIN = 0x00000000, LENGTH = 0x500
+    CODE (rx) : ORIGIN = 0x00000000, LENGTH = 0x400
     DATA (rw) : ORIGIN = 0x00010000, LENGTH = 0x300
 }
 

@@ -3,10 +3,10 @@
  *
  * Code SRAM 0x0000_0000, 2 KB. The SPI loader fills all of it from the
  * first 2 KB of the flash at power-up; only the reset pin loads again.
- *   0x000 to 0x4FF  the resident image: monitor (traps, console, DMA,
+ *   0x000 to 0x3FF  the resident image: monitor (traps, console, DMA,
  *                   the overlay loader) and the os (the scheduler).
- *                   monitor/link.ld holds it to these 1,280 bytes.
- *   0x500 to 0x7FF  the overlay area, 768 bytes. The monitor loads an
+ *                   monitor/link.ld holds it to this kilobyte.
+ *   0x400 to 0x7FF  the overlay area, 1 KB. The monitor loads an
  *                   overlay here with DMA channel 0 (FLASH_RD, CRC on)
  *                   and compares the DMA's CRC-16 with the directory's.
  *                   The DMA write snoops the fetch pipeline (i_Code_Snoop),
@@ -25,6 +25,8 @@
  *           re-reads these bytes by DMA onto the same address, CRC on,
  *           and compares (boot_check). The rewrite is of identical
  *           bytes, so the running code never changes under the core.
+ *           The word sits in the overlay area, which is fine: it is
+ *           only read during boot_check, before any overlay loads.
  *   0x0800  overlay directory: magic "RVOV", count, then for each overlay
  *           {flash offset, length, CRC-16, id}, four words each
  *   0x0900  the overlay images, word aligned, CRC-16/CCITT-FALSE each
@@ -34,16 +36,22 @@
  *
  * An overlay is position-dependent code linked at OVL_BASE. Its entry is
  * its first instruction: int ovl_main(const struct rv_api *api). It
- * returns 0 for good, anything else is printed as an error. It may ask
- * for the next overlay with api->ovl_next(idx) and it runs after this
- * one returns.
- */
+ * returns 0 for good. It may ask for the next overlay with
+ * api->ovl_next(idx) and it runs after this one returns.
+ *
+ * Errors are codes on GPIO, never text. On OUT [15:8], with bit 15 set:
+ *   boot or overlay trouble, ERR_MARK | code << 8, the code one of
+ *   1 to 15 (a DMA error code), ERR_DIR, ERR_OVL, ERR_CRC, or an
+ *   overlay's own nonzero return. Fatal before the first overlay
+ *   (written to OUT, then parked), noted and survived after (set into
+ *   OUT, so the heartbeat goes on).
+ *   A trap parks with TRAP_CODE | mcause's low bits on OUT [15:8]. */
 #ifndef LAYOUT_H
 #define LAYOUT_H
 
-#define RESIDENT_MAX   0x500u              /* monitor + os, 1,280 bytes */
-#define OVL_BASE       0x00000500u
-#define OVL_MAX        0x300u              /* an overlay, 768 bytes */
+#define RESIDENT_MAX   0x400u              /* monitor + os, 1 KB */
+#define OVL_BASE       0x00000400u
+#define OVL_MAX        0x400u              /* an overlay, 1 KB */
 #define CODE_BYTES     0x800u
 
 #define DATA_BASE      0x00010000u
@@ -79,26 +87,28 @@
 #define DMA_ZERO       9u
 /* DMA STATUS: 0 BUSY, 1 DONE, 2 ERROR, [7:4] error code */
 
-/* trap park code on GPIO OUT [15:8]: 0xE0 | mcause low bits */
-#define TRAP_CODE      0xE0u
+/* error codes on GPIO OUT (see the plan above) */
+#define ERR_MARK       0x8000u
+#define ERR_DIR        0x11               /* directory magic or count */
+#define ERR_OVL        0x12               /* overlay index or length */
+#define ERR_CRC        0x13               /* boot or overlay CRC mismatch */
+#define TRAP_CODE      0xE0u              /* | mcause, on OUT [15:8] */
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 
 /* The monitor's services, handed to an overlay's entry as a pointer.
-   dma_copy and dma_zero need word aligned addresses and lengths. */
+   dma_copy and dma_zero need word aligned addresses and lengths.
+   dir_ent gives a read-only view of overlay idx's directory entry,
+   {flash offset, length, CRC-16, id}, or 0 when there is none. */
 struct rv_api {
     void     (*putc)(char c);
     void     (*puts)(const char *s);
-    void     (*putx)(uint32_t v);          /* 8 hex digits */
-    int      (*getc)(void);                /* -1 when RX is empty */
     uint32_t (*time_us)(void);
-    void     (*sleep_us)(uint32_t us);
     int      (*dma_copy)(void *dst, const void *src, uint32_t len);
     int      (*dma_zero)(void *dst, uint32_t len);
     void     (*ovl_next)(uint32_t idx);    /* run overlay idx after this one */
-    uint32_t (*dir_len)(uint32_t idx);     /* overlay idx's loaded length, 0 if none */
-    uint32_t (*dir_crc)(uint32_t idx);     /* and its CRC-16 from the directory */
+    const uint32_t *(*dir_ent)(uint32_t idx);
 };
 
 typedef int (*ovl_entry_t)(const struct rv_api *api);

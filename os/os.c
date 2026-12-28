@@ -2,7 +2,9 @@
  * chip: a heartbeat that flips GPIO 0 every HB_US, and the overlay
  * runner, which runs whatever overlay was asked for last (at boot,
  * overlay 0) and lets overlays chain with api->ovl_next. Overlays run to
- * completion between ticks: cooperative, like everything this small. */
+ * completion between ticks: cooperative, like everything this small.
+ * An error is a code on GPIO [15:8] with bit 15 set (layout.h), fatal
+ * before the first overlay, noted and survived after. */
 #include "resident.h"
 
 #define HB_US 20u
@@ -22,9 +24,7 @@ void main(void)
     if (!rc)
         rc = dir_load();
     if (rc) {
-        uart_puts("boot err ");
-        uart_putx((uint32_t)rc);
-        uart_puts("\r\n");
+        REG(GPIO_BASE + 0x00) = ERR_MARK | (uint32_t)rc << 8;
         for (;;) ;
     }
 
@@ -41,11 +41,8 @@ void main(void)
             uint32_t idx = g_next - 1u;
             g_next = 0;
             rc = ovl_run(idx);
-            if (rc) {
-                uart_puts("ovl err ");
-                uart_putx((uint32_t)rc);
-                uart_puts("\r\n");
-            }
+            if (rc)
+                REG(GPIO_BASE + 0x04) = ERR_MARK | (uint32_t)rc << 8;
         } else if (!idle_said) {
             idle_said = 1;
             uart_puts("os: idle\r\n");

@@ -1,7 +1,9 @@
 /* monitor.c  the resident services: UART0 console, mtime, the DMA
  * driver, and the overlay loader. Every byte that comes off the flash
  * after boot comes through the DMA (mode FLASH_RD), never the CPU, and
- * the DMA's own CRC-16 checks each overlay against the directory. */
+ * the DMA's own CRC-16 checks each overlay against the directory.
+ * Errors are codes on GPIO, not text (layout.h): the resident fits a
+ * kilobyte by saying nothing it does not have to. */
 #include "resident.h"
 
 #define REG(a)    (*(volatile uint32_t *)(a))
@@ -26,29 +28,9 @@ void uart_puts(const char *s)
         uart_putc(*s++);
 }
 
-void uart_putx(uint32_t v)
-{
-    for (int i = 28; i >= 0; i -= 4) {
-        uint32_t d = (v >> i) & 15u;
-        uart_putc((char)(d < 10 ? '0' + d : 'a' + d - 10));
-    }
-}
-
-static int uart_getc(void)
-{
-    uint32_t v = UART_DATA;                  /* the read pops RX */
-    return (v & 0x80000000u) ? -1 : (int)(v & 0xFFu);
-}
-
 uint32_t time_us(void)
 {
     return REG(MTIME_LO);
-}
-
-static void sleep_us(uint32_t us)
-{
-    uint32_t t0 = time_us();
-    while (time_us() - t0 < us) ;
 }
 
 /* One DMA channel 0 transfer, polled. 0 for good, else the channel's
@@ -83,13 +65,22 @@ static void ovl_next(uint32_t idx)
     g_next = idx + 1u;
 }
 
-static uint32_t dir_len(uint32_t idx);
-static uint32_t dir_crc(uint32_t idx);
+/* ---- the overlay directory ---- */
+
+struct dir_ent { uint32_t off, len, crc, id; };
+static struct {
+    uint32_t magic, count;
+    struct dir_ent e[N_OVL_MAX];
+} dir;
+
+static const uint32_t *dir_ent(uint32_t idx)
+{
+    return idx < dir.count ? &dir.e[idx].off : 0;
+}
 
 const struct rv_api API = {
-    uart_putc, uart_puts, uart_putx, uart_getc,
-    time_us, sleep_us, dma_copy, dma_zero, ovl_next,
-    dir_len, dir_crc,
+    uart_putc, uart_puts, time_us,
+    dma_copy, dma_zero, ovl_next, dir_ent,
 };
 
 /* ---- the boot check ---- */
@@ -104,57 +95,37 @@ int boot_check(void)
 {
     int rc = dma_run(0, 0, CODE_BYTES - 4, DMA_FLASH_RD | DMA_CRC_ON);
     if (rc)
-        return 0x20 | rc;
+        return rc;
     /* the CRC word at code 0x7FC; the empty asm keeps the compiler from
        seeing a constant address near zero and warning about it */
     volatile uint32_t *crc_word;
     __asm__ ("" : "=r"(crc_word) : "0"(CODE_BYTES - 4));
     if ((DMA_CRC & 0xFFFFu) != *crc_word)
-        return 0x400;
+        return ERR_CRC;
     return 0;
 }
 
-/* ---- the overlay directory and loader ---- */
-
-struct dir_ent { uint32_t off, len, crc, id; };
-static struct {
-    uint32_t magic, count;
-    struct dir_ent e[N_OVL_MAX];
-} dir;
-
-static uint32_t dir_len(uint32_t idx)
-{
-    return idx < dir.count ? dir.e[idx].len : 0;
-}
-
-static uint32_t dir_crc(uint32_t idx)
-{
-    return idx < dir.count ? dir.e[idx].crc : 0;
-}
+/* ---- the overlay loader ---- */
 
 int dir_load(void)
 {
     int rc = dma_run(FLASH_DIR, (uint32_t)&dir, sizeof dir, DMA_FLASH_RD);
     if (rc)
-        return 0x20 | rc;
-    if (dir.magic != DIR_MAGIC)
-        return 0x100;
-    if (dir.count > N_OVL_MAX)
-        return 0x101;
+        return rc;
+    if (dir.magic != DIR_MAGIC || dir.count > N_OVL_MAX)
+        return ERR_DIR;
     return 0;
 }
 
 int ovl_run(uint32_t idx)
 {
-    if (idx >= dir.count)
-        return 0x102;
-    const struct dir_ent *e = &dir.e[idx];
-    if (e->len > OVL_MAX || (e->len & 3u) || e->len == 0)
-        return 0x103;
-    int rc = dma_run(e->off, OVL_BASE, e->len, DMA_FLASH_RD | DMA_CRC_ON);
+    const uint32_t *e = dir_ent(idx);
+    if (!e || e[1] - 4u > OVL_MAX - 4u || (e[1] & 3u))
+        return ERR_OVL;
+    int rc = dma_run(e[0], OVL_BASE, e[1], DMA_FLASH_RD | DMA_CRC_ON);
     if (rc)
-        return 0x20 | rc;
-    if ((DMA_CRC & 0xFFFFu) != e->crc)
-        return 0x300;
+        return rc;
+    if ((DMA_CRC & 0xFFFFu) != e[2])
+        return ERR_CRC;
     return ((ovl_entry_t)OVL_BASE)(&API);
 }

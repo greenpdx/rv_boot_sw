@@ -22,18 +22,19 @@ behind on purpose:
 
 What is here instead, optimized for this RTL:
 
-- **The monitor** — the resident services: start-up, a trap handler that
-  parks the chip with `0xE0 | mcause` on GPIO [15:8] (the big chip's
-  status-code idea, shrunk), the UART0 console, `mtime`, the DMA driver
-  and the overlay loader.
+- **The monitor** — the resident services: start-up, the UART0 console,
+  `mtime`, the DMA driver and the overlay loader. Anything that goes
+  wrong is a code on GPIO [15:8], never text (the big chip's status-code
+  idea, shrunk): a trap parks with `0xE0 | mcause`, a boot or overlay
+  error raises bit 15 with the code beside it (`layout.h` names them).
 - **The os** — a cooperative scheduler in one loop: a heartbeat on GPIO 0
   and the overlay runner. Overlays run to completion and chain by asking
   for the next one.
 - **Overlays, by DMA only.** The chip's code SRAM is five times too small
   for interesting programs, but the DMA reads flash into memory while the
   core runs, and a code-SRAM write snoops the fetch pipeline. So code past
-  the resident 1,280 bytes lives in flash as overlays, and the monitor
-  pulls each one into the 768-byte overlay area with DMA channel 0
+  the resident kilobyte lives in flash as overlays, and the monitor
+  pulls each one into the kilobyte overlay area with DMA channel 0
   (`FLASH_RD`, CRC on). The CPU never touches a flash byte after boot, and
   the DMA's own CRC-16 hardware checks every overlay against the
   directory as a free side effect of the copy. The plain boot gets the
@@ -47,9 +48,9 @@ What is here instead, optimized for this RTL:
 
 ```
 include/layout.h     the memory and flash plan, the API an overlay gets
-monitor/             start.S, monitor.c, link.ld (resident, 1,280 B cap)
+monitor/             start.S, monitor.c, link.ld (resident, 1 KB cap)
 os/                  os.c, the scheduler
-overlays/            ovl_hello.c, ovl_dma.c, ovl_crc.c, link.ld (768 B cap each)
+overlays/            ovl_hello.c, ovl_dma.c, ovl_crc.c, link.ld (1 KB cap each)
 tools/
   mk_boot_flash.py   resident + directory + overlays -> boot_flash.hex
   run_tb.sh          the board test, against the RV_Boot RTL
@@ -62,8 +63,8 @@ Code SRAM, 2 KB, all of it loaded from flash by RV_SPI_LOADER at power-up:
 
 | | |
 |---|---|
-| 0x000 – 0x4FF | the resident image (monitor + os); `monitor/link.ld` refuses more |
-| 0x500 – 0x7FF | the overlay area |
+| 0x000 – 0x3FF | the resident image (monitor + os); `monitor/link.ld` refuses more |
+| 0x400 – 0x7FF | the overlay area |
 
 Data SRAM, 2 KB: resident `.bss` (no `.data` — the linker refuses one, so
 nothing needs copying at start), a 256-byte overlay scratch area at
@@ -76,7 +77,7 @@ CRC-16/CCITT-FALSE the DMA keeps in hardware.
 
 ## An overlay
 
-Position-dependent code linked at 0x500, entry first:
+Position-dependent code linked at 0x400, entry first:
 
 ```c
 __attribute__((section(".text.entry")))
@@ -90,7 +91,7 @@ int ovl_main(const struct rv_api *api)
 
 `struct rv_api` (in `layout.h`) is the monitor handing the overlay its
 console, `mtime`, the DMA (`dma_copy`, `dma_zero` — word aligned), and a
-view of the overlay directory (`dir_len`, `dir_crc`). Overlays have no
+view of the overlay directory (`dir_ent`). Overlays have no
 `.data` or `.bss` (the linker refuses them); they own the scratch area
 and the stack while they run.
 
@@ -131,8 +132,10 @@ ovl2: crc ok
 os: idle
 ```
 
-Today the resident image uses 1,260 of its 1,280 bytes; the three
-overlays use 76, 304 and 264 of 768.
+Today the resident image uses 940 of its 1,024 bytes; the three
+overlays use 76, 304 and 272 of 1,024 each. Getting the resident under a
+kilobyte meant letting errors be GPIO codes instead of printed text, and
+trimming the API to what the overlays use.
 
 ## License
 

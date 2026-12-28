@@ -7,7 +7,7 @@ ENTRY(ovl_main)
 
 MEMORY
 {
-    OVL (rx) : ORIGIN = 0x00000500, LENGTH = 0x300
+    OVL (rx) : ORIGIN = 0x00000400, LENGTH = 0x400
 }
 
 SECTIONS
