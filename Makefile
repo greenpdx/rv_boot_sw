@@ -3,7 +3,7 @@
 #   make test     run it on the RV_Boot RTL (RTL_TREE=... to point elsewhere)
 #   make jtag-test the same, but the image arrives over the JTAG pins
 #   make c        build/boot_flash_c.hex: the same stack in C
-#   make c-test   run that one
+#   make c-test   run that one (and c-jtag-test for its JTAG arrival)
 #   make size     where the bytes went, both languages
 # The default build needs a nightly Rust toolchain with rust-src: there
 # is no built-in riscv32ima target, so core is built from source for
@@ -73,6 +73,9 @@ c: build/boot_flash_c.hex
 c-test: c
 	FLASH_HEX=build/boot_flash_c.hex sh tools/run_tb.sh
 
+c-jtag-test: c
+	FLASH_HEX=build/boot_flash_c.hex TB=tb/RV_JTAG_LOAD_tb.v sh tools/run_tb.sh
+
 size: rust build/resident.elf $(OVLS:.bin=.elf)
 	$(CROSS)size $(RUST_REL)/rv-resident $(RUST_NAMES:%=$(RUST_REL)/ovl_%)
 	$(CROSS)size build/resident.elf $(OVLS:.bin=.elf)
@@ -80,4 +83,4 @@ size: rust build/resident.elf $(OVLS:.bin=.elf)
 clean:
 	rm -rf build
 
-.PHONY: all test jtag-test rust c c-test size clean
+.PHONY: all test jtag-test rust c c-test c-jtag-test size clean

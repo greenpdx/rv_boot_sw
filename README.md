@@ -190,6 +190,7 @@ make                 # build/boot_flash.hex, the Rust stack
 make test            # run it on the RV_Boot RTL (RTL_TREE=... to point elsewhere)
 make jtag-test       # the same, but a blank board gets the image over JTAG
 make c && make c-test  # the same stack in C (build/boot_flash_c.hex)
+make c-jtag-test     # the C image over JTAG
 make size            # where the bytes went, both languages
 ```
 
