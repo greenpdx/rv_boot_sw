@@ -11,30 +11,10 @@
 #![no_std]
 #![no_main]
 
-use rv_ovl::{dma_fill, r, r8, w, xfer, RvApi, DMA, DMA_CRC_ON, DMA_SPI_MEM, DMA_START, GPIO,
-             OVL_SCRATCH, PIN_SD_CS, SPI};
+use rv_ovl::{dma_fill, r, r8, sd_cmd, w, xfer, RvApi, DMA, DMA_CRC_ON, DMA_SPI_MEM, DMA_START,
+             GPIO, OVL_SCRATCH, PIN_SD_CS, SPI};
 
 const LBA: u32 = 9; /* the block this test reads */
-
-/// Send a command frame, return R1 (0xFF when the card never answered).
-/// The leading 0xFF gives the card a byte of air after the last reply.
-fn sd_cmd(cmd: u32, arg: u32, crc: u32) -> u32 {
-    let mut r1 = 0xFF;
-    xfer(0xFF);
-    xfer(0x40 | cmd);
-    xfer(arg >> 24);
-    xfer(arg >> 16);
-    xfer(arg >> 8);
-    xfer(arg);
-    xfer(crc);
-    for _ in 0..8 {
-        r1 = xfer(0xFF);
-        if r1 & 0x80 == 0 {
-            break;
-        }
-    }
-    r1
-}
 
 #[no_mangle]
 #[link_section = ".text.entry"]

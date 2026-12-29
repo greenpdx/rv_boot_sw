@@ -14,9 +14,18 @@ pub const DMA: u32 = 0x1000_4000;
 
 pub const OVL_BASE: u32 = 0x400;
 pub const OVL_SCRATCH: u32 = 0x1_0300;
+pub const OVL_SCRATCH_SZ: u32 = 0x200;
+
+/* the recorder pipeline's contract (layout.h): one overlay in memory
+   at a time, the recording handed on in the scratch area and on the
+   card at REC_LBA */
+pub const REC_CNT: u32 = OVL_SCRATCH;
+pub const REC_DATA: u32 = OVL_SCRATCH + 4;
+pub const REC_LBA: u32 = 10;
 
 pub const DMA_START: u32 = 0x8000_0000;
 pub const DMA_CRC_ON: u32 = 0x10;
+pub const DMA_MEM_SPI: u32 = 6;
 pub const DMA_SPI_MEM: u32 = 7;
 /// A CTRL write always latches FILL from bits [15:8]: say 0xFF out loud.
 pub const fn dma_fill(b: u32) -> u32 {
@@ -38,6 +47,10 @@ pub fn r(a: u32) -> u32 {
 pub fn r8(a: u32) -> u8 {
     unsafe { read_volatile(a as *const u8) }
 }
+#[inline(always)]
+pub fn w8(a: u32, v: u8) {
+    unsafe { write_volatile(a as *mut u8, v) }
+}
 
 /// One byte out, one byte in, on the IO SPI port (RV_SPI: a DATA write
 /// starts, STATUS bit 0 is BUSY, a DATA read gives the reply).
@@ -45,6 +58,35 @@ pub fn xfer(b: u32) -> u32 {
     w(SPI, b);
     while r(SPI + 4) & 1 != 0 {}
     r(SPI) & 0xFF
+}
+
+/// Send an SD command frame, return R1 (0xFF when the card never
+/// answered). The leading 0xFF gives the card a byte of air after the
+/// last reply.
+pub fn sd_cmd(cmd: u32, arg: u32, crc: u32) -> u32 {
+    let mut r1 = 0xFF;
+    xfer(0xFF);
+    xfer(0x40 | cmd);
+    xfer(arg >> 24);
+    xfer(arg >> 16);
+    xfer(arg >> 8);
+    xfer(arg);
+    xfer(crc);
+    for _ in 0..8 {
+        r1 = xfer(0xFF);
+        if r1 & 0x80 == 0 {
+            break;
+        }
+    }
+    r1
+}
+
+pub fn hex1(n: u32) -> u8 {
+    if n < 10 {
+        b'0' + n as u8
+    } else {
+        b'a' + (n - 10) as u8
+    }
 }
 
 #[repr(C)]

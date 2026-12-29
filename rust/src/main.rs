@@ -55,7 +55,7 @@ const OVL_MAX: u32 = 0x400;
 const CODE_BYTES: u32 = 0x800;
 const FLASH_DIR: u32 = 0x0800;
 const DIR_MAGIC: u32 = 0x564F_5652;
-const N_OVL_MAX: u32 = 6;
+const N_OVL_MAX: u32 = 8;
 
 const DMA_START: u32 = 0x8000_0000;
 const DMA_CRC_ON: u32 = 0x10;

@@ -1,13 +1,16 @@
-/* ovl_shake.c  overlay 5: the shake recorder. Listen to the ADXL355;
- * when a shake starts (|X| over a threshold), record it - and the
- * recording is the SPI access itself: every sample is one DMA SPI_MEM
- * transfer, and while the shake lasts its destination is the log
- * cursor, so the part's bytes land in the recording without ever
- * passing through the CPU. While shaking, the only UART traffic is one
- * tick ('#') per sample kept; when the motion quiets down, the full
- * recording goes out UART as hex, one sample a line. The testbench
- * model acts the motion out: two quiet samples, five shake samples,
- * quiet again (ovl_accel consumed sample 0 before this overlay runs). */
+/* ovl_shake.c  overlay 5, the first stage of the recorder pipeline:
+ * listen to the ADXL355 and, when a shake starts (|X| over a
+ * threshold), record it - and the recording is the SPI access itself:
+ * every sample is one DMA SPI_MEM transfer, and while the shake lasts
+ * its destination is the log cursor, so the part's bytes land in the
+ * recording without ever passing through the CPU. While shaking, the
+ * only UART traffic is one tick ('#') per sample kept. When the motion
+ * quiets down the overlay leaves the recording in the scratch area
+ * (REC_CNT, REC_DATA - layout.h, the pipeline's contract) and chains to
+ * ovl_sdwr, which parks it on the SD card: one overlay in memory at a
+ * time, the data handed on in RAM. The testbench model acts the motion
+ * out: two quiet samples, five shake samples, quiet again (ovl_accel
+ * consumed sample 0 before this overlay runs). */
 #include "layout.h"
 
 #define REG(a)    (*(volatile uint32_t *)(a))
@@ -23,7 +26,7 @@
 
 #define TH       0x10000                     /* |X| above this is a shake */
 #define MAX_SMP  32u                         /* give up, motion or not */
-#define LOG_MAX  (OVL_SCRATCH_SZ / 9u)       /* 56 samples fit the scratch */
+#define LOG_MAX  ((OVL_SCRATCH_SZ - 4u) / 9u)  /* 56 samples after REC_CNT */
 
 static uint32_t xfer(uint32_t b)
 {
@@ -54,20 +57,14 @@ static uint32_t sample(volatile uint8_t *dst)
     return r & 4u;                           /* ERROR */
 }
 
-static void put_hex(const struct rv_api *api, uint32_t b)
-{
-    uint32_t n;
-    n = b >> 4;  api->putc((char)(n < 10 ? '0' + n : 'a' + n - 10));
-    n = b & 15u; api->putc((char)(n < 10 ? '0' + n : 'a' + n - 10));
-}
-
 __attribute__((section(".text.entry")))
 int ovl_main(const struct rv_api *api)
 {
-    volatile uint8_t *log = (volatile uint8_t *)OVL_SCRATCH;
+    volatile uint8_t *log = (volatile uint8_t *)REC_DATA;
     uint32_t i, j, n = 0, bad = 0;
     int rec = 0;
 
+    api->dma_zero((void *)OVL_SCRATCH, OVL_SCRATCH_SZ);
     SPI_DIV = 9;                             /* 10 MHz, the part's limit */
     api->puts("ovl5:");
 
@@ -92,12 +89,11 @@ int ovl_main(const struct rv_api *api)
     if (i == MAX_SMP || n == 0)
         bad = 1;
 
-    for (i = 0; i < n; i++) {                /* the full recording, after */
-        for (j = 0; j < 9; j++)
-            put_hex(api, log[i * 9u + j]);
-        api->puts("\r\n");
-    }
+    for (j = 0; j < 9; j++)                  /* the sample that ended it */
+        log[n * 9u + j] = 0;
+    *(volatile uint32_t *)REC_CNT = n;       /* the hand-off */
 
+    api->ovl_next(6);                        /* park it on the SD card */
     api->puts(bad ? "ovl5: fail\r\n" : "ovl5: rec ok\r\n");
     return (int)bad;
 }

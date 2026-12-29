@@ -61,10 +61,17 @@
 #define OVL_SCRATCH_SZ 0x200u
 #define STACK_TOP      0x00010800u
 
+/* The recording, overlays 5..7's contract in the scratch area: only one
+   overlay is in memory at a time, so a pipeline hands data on in RAM
+   (and, between ovl6 and ovl7, on the SD card at REC_LBA). */
+#define REC_CNT        OVL_SCRATCH          /* word: samples recorded */
+#define REC_DATA       (OVL_SCRATCH + 4u)   /* 9 bytes a sample */
+#define REC_LBA        10u                  /* the block ovl6 writes */
+
 #define FLASH_DIR      0x0800u             /* overlay directory in flash */
 #define FLASH_OVL      0x0900u             /* first overlay image */
 #define DIR_MAGIC      0x564F5652u         /* the bytes "RVOV" */
-#define N_OVL_MAX      6u
+#define N_OVL_MAX      8u
 
 /* devices */
 #define GPIO_BASE      0x10000000u  /* OUT +0x00 SET +0x04 CLEAR +0x08

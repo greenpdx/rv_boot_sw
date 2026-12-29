@@ -6,16 +6,23 @@
 //   CMD55  R1 0x01
 //   ACMD41 R1 0x01 the first time (busy), 0x00 after - two loop turns
 //   CMD17  R1 0x00, a gap byte, the 0xFE token, 512 data bytes, CRC-16
+//   CMD24  R1 0x00, then the card waits for the host's 0xFE token, 512
+//          data bytes and CRC-16; it checks the CRC (same polynomial,
+//          seed 0), answers the data response (0x05 accepted, 0x0B CRC
+//          error), holds two busy bytes of 0x00, stores the block and
+//          remembers its address
 //   anything else R1 0x04 (illegal command)
-// Block content is deterministic: byte i of the block at arg A is
-// A[7:0] ^ i[7:0]. The trailing CRC-16 is the real SD data CRC
+// Block content read back is the stored block when the address matches
+// the last write; otherwise deterministic: byte i of the block at arg A
+// is A[7:0] ^ i[7:0]. The trailing CRC-16 is the real SD data CRC
 // (CCITT polynomial 0x1021, init 0), computed as the bytes go out, so
 // the driver's hardware CRC check is against an honestly computed sum.
 // Command CRCs are not checked, like a real card in SPI mode.
 //
 // For the testbench: n_Pre_Clocks counts SCK rising edges seen with CS
 // high before the first select (the spec asks for 74), r_Saw_* flag the
-// init commands, n_Block_Reads counts CMD17s.
+// init commands, n_Block_Reads counts CMD17s, n_Block_Writes counts
+// completed CMD24s and r_WCRC_OK says the written CRC matched.
 `timescale 1ns / 1ps
 module RV_SD_MODEL (
     input  i_SCK,
@@ -48,25 +55,33 @@ module RV_SD_MODEL (
 
     /* ---------- the card ---------- */
     localparam S_IDLE = 0, S_CMD = 1, S_RESP = 2, S_GAP = 3,
-               S_DATA = 4, S_CRC = 5;
+               S_DATA = 4, S_CRC = 5, S_WTOKEN = 6, S_WDATA = 7,
+               S_WCRC = 8, S_BUSY = 9;
     integer    r_State = S_IDLE;
     reg [47:0] r_Cmd;
-    integer    r_CmdCnt, r_RespN, r_RespLen, r_DatI, r_CrcI;
+    integer    r_CmdCnt, r_RespN, r_RespLen, r_DatI, r_CrcI, r_BusyN;
     reg [7:0]  r_Resp [0:7];
     reg [31:0] r_Arg;
     reg [15:0] r_Crc;
-    reg        r_Do_Data = 1'b0, r_Ready = 1'b0;
+    reg        r_Do_Data = 1'b0, r_Do_Write = 1'b0, r_Ready = 1'b0;
+
+    /* the one block the card stores */
+    reg [7:0]  r_Blk [0:511];
+    reg [31:0] r_WLBA;
+    reg        r_Has_Blk = 1'b0;
 
     /* observation for the testbench */
-    integer n_Pre_Clocks = 0, n_Block_Reads = 0;
+    integer n_Pre_Clocks = 0, n_Block_Reads = 0, n_Block_Writes = 0;
     reg r_Saw_CMD0 = 1'b0, r_Saw_CMD8 = 1'b0, r_Saw_ACMD41 = 1'b0;
+    reg r_WCRC_OK = 1'b0;
     reg r_Ever_Sel = 1'b0;
 
     task do_cmd(input [5:0] op, input [31:0] arg);
         begin
-            r_Arg     = arg;
-            r_Do_Data = 1'b0;
-            r_RespLen = 1;
+            r_Arg      = arg;
+            r_Do_Data  = 1'b0;
+            r_Do_Write = 1'b0;
+            r_RespLen  = 1;
             case (op)
             6'd0:  begin r_Resp[0] = 8'h01; r_Saw_CMD0 = 1'b1; r_Ready = 1'b0; end
             6'd8:  begin
@@ -86,6 +101,10 @@ module RV_SD_MODEL (
                 r_Resp[0] = 8'h00;
                 r_Do_Data = 1'b1;
                 n_Block_Reads = n_Block_Reads + 1;
+            end
+            6'd24: begin
+                r_Resp[0]  = 8'h00;
+                r_Do_Write = 1'b1;
             end
             default: r_Resp[0] = 8'h04;      // illegal command
             endcase
@@ -119,6 +138,8 @@ module RV_SD_MODEL (
                     r_RespN = r_RespN + 1;
                 end else if (r_Do_Data) begin
                     r_State = S_GAP;         // one byte of air, then data
+                end else if (r_Do_Write) begin
+                    r_State = S_WTOKEN;      // the host's token comes next
                 end else begin
                     r_State = S_IDLE;
                     idle_byte(b);
@@ -130,7 +151,8 @@ module RV_SD_MODEL (
                 r_Crc   = 16'h0000;          // SD data CRC seeds at 0
             end
             S_DATA: begin
-                r_Next = f_Data(r_Arg, r_DatI);
+                r_Next = (r_Has_Blk && r_Arg == r_WLBA)
+                         ? r_Blk[r_DatI] : f_Data(r_Arg, r_DatI);
                 r_Crc  = f_Crc(r_Crc, r_Next);
                 r_DatI = r_DatI + 1;
                 if (r_DatI == 512) begin
@@ -144,6 +166,41 @@ module RV_SD_MODEL (
                 if (r_CrcI == 2)
                     r_State = S_IDLE;
             end
+            S_WTOKEN:                        // 0xFF filler until the token
+                if (b == 8'hFE) begin
+                    r_State = S_WDATA;
+                    r_DatI  = 0;
+                    r_Crc   = 16'h0000;      // SD data CRC seeds at 0
+                end
+            S_WDATA: begin
+                r_Blk[r_DatI] = b;
+                r_Crc  = f_Crc(r_Crc, b);
+                r_DatI = r_DatI + 1;
+                if (r_DatI == 512) begin
+                    r_State = S_WCRC;
+                    r_CrcI  = 0;
+                end
+            end
+            S_WCRC: begin
+                r_CrcI = r_CrcI + 1;
+                if (r_CrcI == 1)
+                    r_WCRC_OK = (b == r_Crc[15:8]);
+                else begin
+                    r_WCRC_OK = r_WCRC_OK && (b == r_Crc[7:0]);
+                    r_Next    = r_WCRC_OK ? 8'h05 : 8'h0B;  // data response
+                    r_WLBA    = r_Arg;
+                    r_Has_Blk = 1'b1;
+                    n_Block_Writes = n_Block_Writes + 1;
+                    r_State = S_BUSY;
+                    r_BusyN = 0;
+                end
+            end
+            S_BUSY:                          // two busy bytes, then free
+                if (r_BusyN < 2) begin
+                    r_Next  = 8'h00;
+                    r_BusyN = r_BusyN + 1;
+                end else
+                    r_State = S_IDLE;
             default: idle_byte(b);
             endcase
         end

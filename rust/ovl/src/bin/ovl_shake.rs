@@ -1,23 +1,23 @@
-//! Overlay 5: the shake recorder. Listen to the ADXL355; when a shake
-//! starts (|X| over a threshold), record it - and the recording is the
-//! SPI access itself: every sample is one DMA SPI_MEM transfer, and
-//! while the shake lasts its destination is the log cursor, so the
-//! part's bytes land in the recording without ever passing through the
-//! CPU. While shaking, the only UART traffic is one tick ('#') per
-//! sample kept; when the motion quiets down, the full recording goes
-//! out UART as hex, one sample a line. The testbench model acts the
-//! motion out: two quiet samples, five shake samples, quiet again
-//! (ovl_accel consumed sample 0 before this overlay runs).
+//! Overlay 5, the first stage of the recorder pipeline: listen to the
+//! ADXL355 and, when a shake starts (|X| over a threshold), record it -
+//! and the recording is the SPI access itself: every sample is one DMA
+//! SPI_MEM transfer, and while the shake lasts its destination is the
+//! log cursor, so the part's bytes land in the recording without ever
+//! passing through the CPU. While shaking, the only UART traffic is one
+//! tick ('#') per sample kept. When the motion quiets down the overlay
+//! leaves the recording in the scratch area (REC_CNT, REC_DATA - the
+//! pipeline's contract) and chains to ovl_sdwr, which parks it on the
+//! SD card: one overlay in memory at a time, the data handed on in RAM.
 //! (ovl_shake.c, in Rust.)
 #![no_std]
 #![no_main]
 
-use rv_ovl::{dma_fill, r, r8, w, xfer, RvApi, DMA, DMA_SPI_MEM, DMA_START, GPIO, OVL_SCRATCH,
-             PIN_ACC_CS, SPI};
+use rv_ovl::{dma_fill, r, r8, w, w8, xfer, RvApi, DMA, DMA_SPI_MEM, DMA_START, GPIO,
+             OVL_SCRATCH, OVL_SCRATCH_SZ, PIN_ACC_CS, REC_CNT, REC_DATA, SPI};
 
 const TH: i32 = 0x10000; /* |X| above this is a shake */
 const MAX_SMP: u32 = 32; /* give up, motion or not */
-const LOG_MAX: u32 = 0x200 / 9; /* 56 samples fit the scratch */
+const LOG_MAX: u32 = (OVL_SCRATCH_SZ - 4) / 9; /* 56 samples after REC_CNT */
 
 /// 3 bytes, 20 bits left justified, MSB first, to a signed sample.
 fn axis(p: u32) -> i32 {
@@ -41,19 +41,6 @@ fn sample(dst: u32) -> u32 {
     s & 4 /* ERROR */
 }
 
-fn hex1(n: u32) -> u8 {
-    if n < 10 {
-        b'0' + n as u8
-    } else {
-        b'a' + (n - 10) as u8
-    }
-}
-
-fn put_hex(api: &RvApi, b: u32) {
-    (api.putc)(hex1(b >> 4));
-    (api.putc)(hex1(b & 15));
-}
-
 #[no_mangle]
 #[link_section = ".text.entry"]
 pub extern "C" fn ovl_main(api: *const RvApi) -> i32 {
@@ -63,11 +50,12 @@ pub extern "C" fn ovl_main(api: *const RvApi) -> i32 {
     let mut rec = false;
     let mut gave_up = true;
 
+    (api.dma_zero)(OVL_SCRATCH as *mut u8, OVL_SCRATCH_SZ);
     w(SPI + 0x0C, 9); /* 10 MHz, the part's limit */
     (api.puts)(b"ovl5:\0".as_ptr());
 
     for _ in 0..MAX_SMP {
-        let at = OVL_SCRATCH + n * 9;
+        let at = REC_DATA + n * 9;
         if sample(at) != 0 {
             bad = true;
             gave_up = false;
@@ -94,14 +82,12 @@ pub extern "C" fn ovl_main(api: *const RvApi) -> i32 {
         bad = true;
     }
 
-    for i in 0..n {
-        /* the full recording, after */
-        for j in 0..9 {
-            put_hex(api, r8(OVL_SCRATCH + i * 9 + j) as u32);
-        }
-        (api.puts)(b"\r\n\0".as_ptr());
+    for j in 0..9 {
+        w8(REC_DATA + n * 9 + j, 0); /* the sample that ended it */
     }
+    w(REC_CNT, n); /* the hand-off */
 
+    (api.ovl_next)(6); /* park it on the SD card */
     (api.puts)(if bad {
         b"ovl5: fail\r\n\0".as_ptr()
     } else {
