@@ -2,14 +2,17 @@
 // The whole board (RV_SYSTEM from the RV_Boot repo) runs the real stack,
 // with an SD card model and a 3 axis accelerometer model on the IO SPI
 // bus, chip selects on GPIO 4 and 5. The flash holds build/boot_flash.hex
-// (resident image, overlay directory, five overlays). Checks that
+// (resident image, overlay directory, six overlays). Checks that
 //   1. the boot load happens once, with the core held in reset;
 //   2. the code SRAM holds the first 2 KB of the flash word for word;
 //   3. UART0 prints exactly the expected transcript: the resident banner,
 //      overlay 0, overlay 1 (whose DMA copy and zero passed), overlay 2
 //      (whose Xicrc instruction checks matched), overlay 3 (SD init and a
 //      DMA block read whose hardware CRC matched the card's), overlay 4
-//      (the ADXL355 sample, by DMA), then idle;
+//      (the ADXL355 sample, by DMA), overlay 5 (the shake recorder: one
+//      '#' tick per shake sample while it records by DMA, then the full
+//      five sample recording as hex - the model's scripted motion -
+//      once the shake ends), then idle;
 //   4. no trap parked the chip (GPIO OUT [15:8] stays 0), the os
 //      heartbeat kept flipping GPIO 0, and overlay 1 blipped GPIO 1;
 //   5. the SD card saw 74+ wake clocks, CMD0, CMD8, ACMD41 and exactly
@@ -78,7 +81,7 @@ module RV_BOOT_SW_tb;
     always @(w_GPIO_Out[1]) if (!r_Rst) n_Blip = n_Blip + 1;
 
     /* 3. UART0 receiver */
-    localparam N_TEXT = 92;
+    localparam N_TEXT = 218;
     localparam [8*N_TEXT-1:0] c_TEXT = {
         "monitor+os",     8'h0D, 8'h0A,
         "ovl0: hello",    8'h0D, 8'h0A,
@@ -86,6 +89,13 @@ module RV_BOOT_SW_tb;
         "ovl2: crc ok",   8'h0D, 8'h0A,
         "ovl3: sd ok",    8'h0D, 8'h0A,
         "ovl4: accel ok", 8'h0D, 8'h0A,
+        "ovl5:#####",     8'h0D, 8'h0A,  // a tick a shake sample, live
+        "4321508300000f03a0", 8'h0D, 8'h0A,  // then the full recording
+        "4421508400000f04a0", 8'h0D, 8'h0A,
+        "4521508500000f05a0", 8'h0D, 8'h0A,
+        "4621508600000f06a0", 8'h0D, 8'h0A,
+        "4721508700000f07a0", 8'h0D, 8'h0A,
+        "ovl5: rec ok",   8'h0D, 8'h0A,
         "os: idle",       8'h0D, 8'h0A };
     reg [8*N_TEXT-1:0] r_Text = 0;
     integer n_Chars = 0, i;
@@ -155,7 +165,8 @@ module RV_BOOT_SW_tb;
         check(u_sd.n_Block_Reads == 1, "not exactly one SD block read");
         check(u_accel.r_Saw_ID, "the ADXL355 ID registers were never read");
         check(u_accel.r_Power == 8'h00, "the ADXL355 was never put in measurement mode");
-        check(u_accel.n_Data_Reads == 9, "not exactly nine ADXL355 sample bytes");
+        check(u_accel.n_Data_Reads == 81,
+              "not exactly 81 ADXL355 sample bytes (ovl4's one + ovl5's eight)");
 
         if (n_Fail == 0) $display("PASS %0d checks", n_Checks);
         else             $display("FAIL %0d of %0d checks", n_Fail, n_Checks);

@@ -6,9 +6,13 @@
 // always auto increments). Registers:
 //   0x00 DEVID_AD 0xAD   0x01 DEVID_MST 0x1D   0x02 PARTID 0xED
 //        (0xED is 355 in octal - Analog Devices' joke, kept)
-//   0x08..0x10 XDATA3..ZDATA1, a fixed sample, 20 bit left justified,
-//        3 bytes an axis, MSB first: X +0x01234, Y -256 (0xFFF00),
-//        Z +0x40000. All zeros until measurement mode is on: the part
+//   0x08..0x10 XDATA3..ZDATA1, 20 bit left justified, 3 bytes an axis,
+//        MSB first. The part acts out a scripted motion, one sample per
+//        full XDATA3..ZDATA1 read: sample 0 is the classic ovl_accel
+//        triple (X +0x01234, Y -256, Z +0x40000), samples 1..2 are
+//        quiet (tiny values), samples 3..7 are a shake (X far over
+//        0x10000, varying), then quiet again - the sequence ovl_shake
+//        records. All zeros until measurement mode is on: the part
 //        resets into standby, like the real one.
 //   0x2D POWER_CTL, bit 0 standby, resets to 0x01. Writable.
 // everything else reads 0, writes elsewhere are accepted and dropped.
@@ -21,7 +25,45 @@ module RV_ACCEL_MODEL (
     input  i_MOSI,
     output o_MISO
 );
-    reg [7:0] r_Power = 8'h01;               // standby out of reset
+    reg [7:0] r_Power  = 8'h01;              // standby out of reset
+    reg [7:0] r_Sample = 8'd0;               // which sample of the motion
+
+    /* the scripted motion: data register a at sample s */
+    function [7:0] f_Data(input [7:0] s, input [6:0] a);
+        begin
+            if (s == 8'd0)                   // the ovl_accel triple
+                case (a)
+                7'h08:   f_Data = 8'h01;     // X = 0x01234
+                7'h09:   f_Data = 8'h23;
+                7'h0A:   f_Data = 8'h40;
+                7'h0B:   f_Data = 8'hFF;     // Y = 0xFFF00 (-256)
+                7'h0C:   f_Data = 8'hF0;
+                7'h0D:   f_Data = 8'h00;
+                7'h0E:   f_Data = 8'h40;     // Z = 0x40000
+                7'h0F:   f_Data = 8'h00;
+                default: f_Data = 8'h00;
+                endcase
+            else if (s >= 8'd3 && s <= 8'd7) // the shake: X huge, varying
+                case (a)
+                7'h08:   f_Data = 8'h40 | s; // X = 0x4s215
+                7'h09:   f_Data = 8'h21;
+                7'h0A:   f_Data = 8'h50;
+                7'h0B:   f_Data = 8'h80 | s; // Y = -(something big)
+                7'h0C:   f_Data = 8'h00;
+                7'h0D:   f_Data = 8'h00;
+                7'h0E:   f_Data = 8'h0F;     // Z = 0x0F0sA
+                7'h0F:   f_Data = s;
+                default: f_Data = 8'hA0;     // 7'h10
+                endcase
+            else                             // quiet: X 16, Y 32, Z 48
+                case (a)
+                7'h09:   f_Data = 8'h01;
+                7'h0C:   f_Data = 8'h02;
+                7'h0F:   f_Data = 8'h03;
+                default: f_Data = 8'h00;
+                endcase
+        end
+    endfunction
 
     function [7:0] f_Reg(input [6:0] a);
         begin
@@ -29,17 +71,9 @@ module RV_ACCEL_MODEL (
             7'h00:   f_Reg = 8'hAD;          // DEVID_AD
             7'h01:   f_Reg = 8'h1D;          // DEVID_MST
             7'h02:   f_Reg = 8'hED;          // PARTID
-            7'h08:   f_Reg = 8'h01;          // X = 0x01234
-            7'h09:   f_Reg = 8'h23;
-            7'h0A:   f_Reg = 8'h40;
-            7'h0B:   f_Reg = 8'hFF;          // Y = 0xFFF00 (-256)
-            7'h0C:   f_Reg = 8'hF0;
-            7'h0D:   f_Reg = 8'h00;
-            7'h0E:   f_Reg = 8'h40;          // Z = 0x40000
-            7'h0F:   f_Reg = 8'h00;
-            7'h10:   f_Reg = 8'h00;
             7'h2D:   f_Reg = r_Power;
-            default: f_Reg = 8'h00;
+            default: f_Reg = (a >= 7'h08 && a <= 7'h10)
+                             ? f_Data(r_Sample, a) : 8'h00;
             endcase
             if (a >= 7'h08 && a <= 7'h10 && r_Power[0])
                 f_Reg = 8'h00;               // no data in standby
@@ -65,6 +99,8 @@ module RV_ACCEL_MODEL (
                 r_Saw_ID = 1'b1;
             if (r_Read && a >= 7'h08 && a <= 7'h10)
                 n_Data_Reads = n_Data_Reads + 1;
+            if (r_Read && a == 7'h10)        // ZDATA1 out: next sample
+                r_Sample = r_Sample + 8'd1;
         end
     endtask
 

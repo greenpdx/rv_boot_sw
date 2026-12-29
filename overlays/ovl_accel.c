@@ -75,6 +75,7 @@ int ovl_main(const struct rv_api *api)
     if (axis(s) != 0x01234 || axis(s + 3) != -256 || axis(s + 6) != 0x40000)
         bad = 1;
 
+    api->ovl_next(5);                        /* the shake recorder */
     api->puts(bad ? "ovl4: fail\r\n" : "ovl4: accel ok\r\n");
     return bad;
 }

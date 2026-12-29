@@ -69,6 +69,7 @@ pub extern "C" fn ovl_main(api: *const RvApi) -> i32 {
         bad = true;
     }
 
+    (api.ovl_next)(5); /* the shake recorder */
     (api.puts)(if bad {
         b"ovl4: fail\r\n\0".as_ptr()
     } else {

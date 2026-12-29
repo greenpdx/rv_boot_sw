@@ -13,7 +13,7 @@ OBJDUMP = $(CROSS)objdump
 CFLAGS  = -Os -std=c11 -Wall -Wextra -ffreestanding -fno-builtin -nostdlib -Iinclude
 
 OVLS = build/ovl_hello.bin build/ovl_dma.bin build/ovl_crc.bin \
-       build/ovl_sd.bin build/ovl_accel.bin
+       build/ovl_sd.bin build/ovl_accel.bin build/ovl_shake.bin
 
 all: build/boot_flash.hex
 
@@ -45,7 +45,7 @@ test: all
 # board test; the two stacks mix freely (either resident runs either
 # language's overlays).
 RUST_REL   = rust/target/riscv32ima/release
-RUST_NAMES = hello dma crc sd accel
+RUST_NAMES = hello dma crc sd accel shake
 RUST_OVLS  = $(RUST_NAMES:%=build/ovl_%_rs.bin)
 
 rust: | build
