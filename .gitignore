@@ -5,3 +5,4 @@ build/
 *.lst
 *.vvp
 __pycache__/
+rust/target/

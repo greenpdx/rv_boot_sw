@@ -1,0 +1,9 @@
+# Build for the chip by default: the custom rv32ima target (the chip has
+# no C extension, so no built-in Rust target fits), core from source.
+# cargo must run from this directory; the Makefile's `make rust` does.
+[build]
+target = "riscv32ima.json"
+
+[unstable]
+build-std = ["core"]
+json-target-spec = true

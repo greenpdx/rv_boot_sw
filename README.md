@@ -16,9 +16,11 @@ behind on purpose:
 - **No secure boot, no U mode.** RV_Boot is Machine mode only and its SPI
   loader checks nothing, so there are no signatures, version floors, boot
   records or PMP fences to carry.
-- **No Rust, no Embassy.** The big chip's HAL does not fit in 2 KB and
-  would hide the point. This is plain C and one page of assembly, built
-  with the same GNU toolchain as the hardware repo's firmware.
+- **No Embassy, no HAL.** The big chip's Rust stack does not fit in 2 KB
+  and would hide the point. The primary build is plain C and one page of
+  assembly, with the same GNU toolchain as the hardware repo's firmware —
+  though the resident also exists as an alternate build in bare Rust
+  (`rust/`, below), which lands within 4 bytes of the LTO'd C.
 
 What is here instead, optimized for this RTL:
 
@@ -168,6 +170,37 @@ Today the resident image uses 944 of its 1,024 bytes; the five overlays
 use 76, 304, 300, 844 and 504 of 1,024 each. Getting the resident under
 a kilobyte meant letting errors be GPIO codes instead of printed text,
 and trimming the API to what the overlays use.
+
+## The resident in Rust
+
+`rust/` holds the same resident, ported 1:1 to `no_std` Rust: same
+linker script (the 1 KB cap and the no-`.data` ASSERT included), same
+`repr(C)` function-pointer API, so the C overlays run on it unchanged.
+Measured with this repo's flags:
+
+| resident (monitor + os) | text | bss |
+|---|---|---|
+| C, `-Os` | 944 | 108 |
+| C, `-Os -flto` | 848 | 108 |
+| Rust, `opt-level="z"`, LTO | 844 | 108 |
+
+Written at the same altitude — volatile pokes, nul-terminated strings,
+no `core::fmt`, no reachable panics (`panic = "immediate-abort"` keeps
+the formatting machinery out even in principle) — Rust costs nothing
+here. What it does cost is toolchain: the chip is RV32IMA **without
+the C extension**, and Rust has no built-in `riscv32ima` target (the
+nearest, `riscv32imac`, emits compressed instructions this chip traps
+on), so the build needs a nightly toolchain with `rust-src` and builds
+`core` from source against `rust/riscv32ima.json`:
+
+```sh
+rustup toolchain install nightly -c rust-src
+make rust-test       # build the Rust resident, boot it on the RTL
+```
+
+`make rust-test` runs the same 15-check board test on
+`build/boot_flash_rust.hex` — the Rust monitor loading and checking the
+five C overlays, SD card and ADXL355 included.
 
 ## License
 

@@ -38,10 +38,26 @@ build/boot_flash.hex: build/resident.bin $(OVLS) tools/mk_boot_flash.py
 test: all
 	sh tools/run_tb.sh
 
+# ---- the alternate resident, in Rust (rust/). Needs a nightly
+# toolchain with rust-src: there is no built-in riscv32ima target, so
+# core is built from source for rust/riscv32ima.json. Same linker
+# script, same overlay ABI, same board test.
+RUST_ELF = rust/target/riscv32ima/release/rv-resident
+
+rust: | build
+	cd rust && cargo +nightly build --release
+	$(OBJCOPY) -O binary $(RUST_ELF) build/resident_rust.bin
+
+build/boot_flash_rust.hex: rust $(OVLS) tools/mk_boot_flash.py
+	python3 tools/mk_boot_flash.py -o $@ build/resident_rust.bin $(OVLS)
+
+rust-test: build/boot_flash_rust.hex
+	FLASH_HEX=build/boot_flash_rust.hex sh tools/run_tb.sh
+
 size: build/resident.elf $(OVLS:.bin=.elf)
 	$(CROSS)size $^
 
 clean:
 	rm -rf build
 
-.PHONY: all test size clean
+.PHONY: all test rust rust-test size clean

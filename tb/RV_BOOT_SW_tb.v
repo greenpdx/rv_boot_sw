@@ -17,6 +17,9 @@
 //      measurement mode, and handed out all nine sample bytes.
 // Prints "PASS <n> checks" or "FAIL ...".
 `timescale 1ns / 1ps
+`ifndef FLASH_HEX
+`define FLASH_HEX "build/boot_flash.hex"   // or -DFLASH_HEX='"..."'
+`endif
 module RV_BOOT_SW_tb;
     localparam P_BIT = 16;                  // clocks per UART bit
     reg r_Clk = 1'b0, r_Rst = 1'b1;
@@ -33,7 +36,7 @@ module RV_BOOT_SW_tb;
     wire w_SPI_MISO = !w_SD_CS  ? w_SD_MISO  :
                       !w_ACC_CS ? w_ACC_MISO : 1'b1;
 
-    RV_SYSTEM #(.P_FLASH_INIT("build/boot_flash.hex")) dut (
+    RV_SYSTEM #(.P_FLASH_INIT(`FLASH_HEX)) dut (
         .i_Clk(r_Clk), .i_Rst(r_Rst), .o_Boot_Done(w_Done),
         .i_GPIO_In(16'h0), .o_GPIO_Out(w_GPIO_Out), .o_GPIO_OE(w_GPIO_OE),
         .i_UART0_RX(1'b1), .i_UART0_CTS_N(1'b0), .o_UART0_TX(w_TX), .o_UART0_RTS_N(),

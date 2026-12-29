@@ -1,0 +1,20 @@
+cargo-features = ["panic-immediate-abort"]
+
+[package]
+name = "rv-resident"
+version = "0.1.0"
+edition = "2021"
+
+# The resident (monitor + os) in no_std Rust: an alternate build of the
+# same plan as monitor/ and os/, byte for byte competitive (844 bytes to
+# LTO'd C's 848). Needs nightly: there is no built-in riscv32ima target
+# (riscv32imac would emit compressed instructions this chip traps on),
+# so core is built from source for the custom spec in riscv32ima.json.
+# panic = "immediate-abort" keeps core::fmt out; the code has no
+# reachable panics anyway.
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "immediate-abort"
