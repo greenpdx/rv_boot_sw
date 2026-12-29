@@ -56,9 +56,9 @@ tools/
   mk_boot_flash.py   resident + directory + overlays -> boot_flash.hex
   run_tb.sh          the board test, against the RV_Boot RTL
 tb/
-  RV_BOOT_SW_tb.v    the whole board runs the stack; 14 checks
+  RV_BOOT_SW_tb.v    the whole board runs the stack; 15 checks
   RV_SD_MODEL.v      an SD card in SPI mode, real data CRC-16
-  RV_ACCEL_MODEL.v   a 3 axis accelerometer, LIS3DH shaped registers
+  RV_ACCEL_MODEL.v   an ADXL355 3 axis accelerometer
 ```
 
 ## The memory plan
@@ -118,9 +118,13 @@ scratch area, and the DMA's CRC-16 engine sums them. SD data blocks use
 the same CCITT polynomial seeded with 0 instead of 0xFFFF, so seeding
 the engine with 0 makes the card's trailing CRC directly comparable:
 the hardware checks the block, the CPU never touches a data byte.
-`ovl_accel` reads a 3 axis accelerometer (LIS3DH-style registers):
-WHO_AM_I, then the six output bytes OUT_X_L..OUT_Z_H in one
-auto-increment read, again by DMA SPI_MEM into the scratch area.
+`ovl_accel` reads an ADXL355 3 axis accelerometer (command byte
+`address << 1 | read`, always auto-incrementing, 10 MHz limit so the
+divider drops first): the three ID registers (0xAD, 0x1D, 0xED — PARTID
+is 355 in octal), a POWER_CTL write to leave standby (the part resets
+into it and reads zero data until then), then one sample — nine bytes,
+XDATA3..ZDATA1, 20 bits left justified per axis — again by DMA SPI_MEM
+into the scratch area.
 
 ## Build and test
 
@@ -143,7 +147,8 @@ model and an accelerometer model on the IO SPI bus, and checks the boot
 load, the code SRAM against the flash, the exact UART transcript, that
 no trap parked the chip, the heartbeat, overlay 1's GPIO blip, and what
 the SPI devices saw (the wake clocks, the init commands, exactly one
-block read, WHO_AM_I and all six sample bytes):
+block read; the ADXL355's IDs read, measurement mode on, all nine
+sample bytes):
 
 ```
 monitor+os
@@ -160,7 +165,7 @@ it lie by one bit and the run fails three checks (`ovl3: fail`, the
 error code on GPIO) — the hardware CRC compare is doing real work.
 
 Today the resident image uses 944 of its 1,024 bytes; the five overlays
-use 76, 304, 300, 844 and 400 of 1,024 each. Getting the resident under
+use 76, 304, 300, 844 and 504 of 1,024 each. Getting the resident under
 a kilobyte meant letting errors be GPIO codes instead of printed text,
 and trimming the API to what the overlays use.
 

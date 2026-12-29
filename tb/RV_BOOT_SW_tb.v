@@ -9,12 +9,12 @@
 //      overlay 0, overlay 1 (whose DMA copy and zero passed), overlay 2
 //      (whose Xicrc instruction checks matched), overlay 3 (SD init and a
 //      DMA block read whose hardware CRC matched the card's), overlay 4
-//      (the accelerometer sample, by DMA), then idle;
+//      (the ADXL355 sample, by DMA), then idle;
 //   4. no trap parked the chip (GPIO OUT [15:8] stays 0), the os
 //      heartbeat kept flipping GPIO 0, and overlay 1 blipped GPIO 1;
 //   5. the SD card saw 74+ wake clocks, CMD0, CMD8, ACMD41 and exactly
-//      one block read, and the accelerometer answered WHO_AM_I and
-//      handed out all six sample bytes.
+//      one block read, and the ADXL355 had its IDs read, was put in
+//      measurement mode, and handed out all nine sample bytes.
 // Prints "PASS <n> checks" or "FAIL ...".
 `timescale 1ns / 1ps
 module RV_BOOT_SW_tb;
@@ -150,8 +150,9 @@ module RV_BOOT_SW_tb;
         check(u_sd.r_Saw_CMD0 && u_sd.r_Saw_CMD8 && u_sd.r_Saw_ACMD41,
               "the SD init (CMD0, CMD8, ACMD41) did not all run");
         check(u_sd.n_Block_Reads == 1, "not exactly one SD block read");
-        check(u_accel.r_Saw_Who, "the accelerometer WHO_AM_I was never read");
-        check(u_accel.n_Out_Reads == 6, "not exactly six accelerometer sample bytes");
+        check(u_accel.r_Saw_ID, "the ADXL355 ID registers were never read");
+        check(u_accel.r_Power == 8'h00, "the ADXL355 was never put in measurement mode");
+        check(u_accel.n_Data_Reads == 9, "not exactly nine ADXL355 sample bytes");
 
         if (n_Fail == 0) $display("PASS %0d checks", n_Checks);
         else             $display("FAIL %0d of %0d checks", n_Fail, n_Checks);
