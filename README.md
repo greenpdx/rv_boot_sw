@@ -17,11 +17,12 @@ behind on purpose:
   loader checks nothing, so there are no signatures, version floors, boot
   records or PMP fences to carry.
 - **No Embassy, no HAL.** The big chip's Rust stack does not fit in 2 KB
-  and would hide the point. The primary build is plain C and one page of
-  assembly, with the same GNU toolchain as the hardware repo's firmware —
-  though the whole stack also exists as an alternate build in bare Rust
-  (`rust/`, below), resident and overlays both, byte for byte
-  competitive with the LTO'd C.
+  and would hide the point. The default build is bare `no_std` Rust
+  (`rust/`) — volatile pokes, no `core::fmt`, no reachable panics,
+  resident and overlays both, the smallest build of this repo — and the
+  whole stack also exists 1:1 in plain C plus one page of assembly
+  (`make c`), with the same GNU toolchain as the hardware repo's
+  firmware. Either resident runs either language's overlays.
 
 What is here instead, optimized for this RTL:
 
@@ -51,18 +52,18 @@ What is here instead, optimized for this RTL:
 
 ```
 include/layout.h     the memory and flash plan, the API an overlay gets
-monitor/             start.S, monitor.c, link.ld (resident, 1 KB cap)
-os/                  os.c, the scheduler
-overlays/            ovl_hello.c, ovl_dma.c, ovl_crc.c, ovl_sd.c,
-                     ovl_accel.c, ovl_shake.c, ovl_sdwr.c, ovl_ship.c,
-                     link.ld (1 KB cap each)
+rust/                the stack (default build): rv-resident (monitor + os)
+                     and rust/ovl/src/bin/, one no_std bin per overlay
+monitor/, os/,       the same stack in C, the alternate build
+overlays/            (make c); the linker scripts here (monitor/link.ld,
+                     overlays/link.ld, 1 KB caps) serve both languages
 tools/
   mk_boot_flash.py   resident + directory + overlays -> boot_flash.hex
   run_tb.sh          the board test, against the RV_Boot RTL
 tb/
   RV_BOOT_SW_tb.v    the whole board runs the stack; 18 checks
   RV_SD_MODEL.v      an SD card in SPI mode, real data CRC-16
-  RV_ACCEL_MODEL.v   an ADXL355 3 axis accelerometer
+  RV_ACCEL_MODEL.v   an ADXL355 3 axis accelerometer, with a DRDY pin
 ```
 
 ## The memory plan
@@ -171,19 +172,27 @@ signed-off die does not have them.
 
 ## Build and test
 
-You need the RISC-V GNU toolchain (`riscv64-unknown-elf-gcc`), Python 3,
-and Icarus Verilog for the board test — without one on the PATH,
-`make test` ships the testbench, the flash image and the RTL into a
-docker container that has it (`CONTAINER`, `librelane_server` by
-default) and runs there. The chip is
-RV32IMA_Zicsr_Zicntr_Zba_Zbb_Zbs (plus the Xicrc CRC instruction, unused
-here); set `MARCH` smaller for an older toolchain.
+The default build is the Rust stack. It needs a nightly Rust toolchain
+with `rust-src` — the chip is RV32IMA **without the C extension**, Rust
+has no built-in `riscv32ima` target (the nearest, `riscv32imac`, emits
+compressed instructions this chip traps on), so `core` is built from
+source against `rust/riscv32ima.json`. You also need the RISC-V GNU
+toolchain (`riscv64-unknown-elf-` for objcopy, and for the C build),
+Python 3, and Icarus Verilog for the board test — without one on the
+PATH, `make test` ships the testbench, the flash image and the RTL into
+a docker container that has it (`CONTAINER`, `librelane_server` by
+default) and runs there.
 
 ```sh
-make                 # build/boot_flash.hex
+rustup toolchain install nightly -c rust-src
+make                 # build/boot_flash.hex, the Rust stack
 make test            # run it on the RV_Boot RTL (RTL_TREE=... to point elsewhere)
-make size            # where the bytes went
+make c && make c-test  # the same stack in C (build/boot_flash_c.hex)
+make size            # where the bytes went, both languages
 ```
+
+The chip is RV32IMA_Zicsr_Zicntr_Zba_Zbb_Zbs plus the Xicrc CRC
+instruction; set `MARCH` smaller for an older GNU toolchain.
 
 The board test boots the flash image on `RV_SYSTEM` with an SD card
 model and an accelerometer model on the IO SPI bus, and checks the boot
@@ -223,21 +232,24 @@ The SD model computes the real data CRC-16 as its block goes out; make
 it lie by one bit and the run fails three checks (`ovl3: fail`, the
 error code on GPIO) — the hardware CRC compare is doing real work.
 
-Today the resident image uses 944 of its 1,024 bytes; the eight
-overlays use 76, 304, 300, 844, 536, 420, 496 and 676 of 1,024 each
+Today the resident image uses 844 of its 1,024 bytes; the eight
+overlays use 76, 324, 252, 816, 516, 392, 504 and 724 of 1,024 each
 (arming the hardware and sleeping is less code than the polling
-recorder: ovl_shake dropped from 588 to 420).
+recorder: ovl_shake dropped from 600 to 392).
 Getting the resident under a kilobyte meant letting errors be GPIO
 codes instead of printed text, and trimming the API to what the
 overlays use.
 
-## The stack in Rust
+## The two languages
 
-`rust/` holds the whole stack — the resident and all eight overlays —
-ported 1:1 to `no_std` Rust: same linker scripts (the 1 KB caps and the
-no-`.data` ASSERTs included), same `repr(C)` function-pointer API, so
-the two languages mix freely: either resident runs either language's
-overlays unchanged. Measured with this repo's flags:
+The stack exists twice, 1:1. The default build is the `no_std` Rust in
+`rust/` — the resident (`rv-resident`) and one bin per overlay in
+`rust/ovl/src/bin/`. The same stack in C lives in `monitor/`, `os/` and
+`overlays/` (`make c`). Both use the same linker scripts (the 1 KB caps
+and the no-`.data` ASSERTs included) and the same `repr(C)`
+function-pointer API, so the two languages mix freely: either resident
+runs either language's overlays unchanged. Measured with this repo's
+flags:
 
 | resident (monitor + os) | text | bss |
 |---|---|---|
@@ -260,31 +272,20 @@ overlays unchanged. Measured with this repo's flags:
 overlays changes nothing — each overlay is a single translation unit,
 so LTO has nothing to merge. It only pays on the three-file resident,
 where it takes C from 944 to 848, four bytes behind Rust's fat-LTO 844.
-All code together: C 4,596 bytes (4,500 with the LTO'd resident), Rust
-4,448 — the Rust stack is still the smallest build of this repo. Per
-overlay it goes both ways: Rust wins ovl_crc, ovl_sd, ovl_accel and
+All code together: Rust 4,448 bytes, C 4,596 (4,500 with the LTO'd
+resident) — the default stack is also the smallest build of this repo.
+Per overlay it goes both ways: Rust wins ovl_crc, ovl_sd, ovl_accel and
 ovl_shake (the CSR/WFI inline asm costs it nothing), ties hello, and
 loses the other three by 8 to 48 bytes.
 
-Written at the same altitude — volatile pokes, nul-terminated strings,
-no `core::fmt`, no reachable panics (`panic = "immediate-abort"` keeps
-the formatting machinery out even in principle) — Rust costs nothing
-here. What it does cost is toolchain: the chip is RV32IMA **without
-the C extension**, and Rust has no built-in `riscv32ima` target (the
-nearest, `riscv32imac`, emits compressed instructions this chip traps
-on), so the build needs a nightly toolchain with `rust-src` and builds
-`core` from source against `rust/riscv32ima.json`:
-
-```sh
-rustup toolchain install nightly -c rust-src
-make rust-test       # build the Rust stack, boot it on the RTL
-```
-
-`make rust-test` runs the same 18-check board test on
-`build/boot_flash_rust.hex` — the Rust monitor loading, CRC-checking
-and running the eight Rust overlays, SD card, ADXL355, the three-stage
-recorder pipeline and the `Xicrc` instruction (via `.insn` inline asm)
-included.
+Both are written at the same altitude — volatile pokes, nul-terminated
+strings, no `core::fmt`, no reachable panics (`panic =
+"immediate-abort"` keeps the formatting machinery out even in
+principle) — so Rust costs nothing here but the nightly toolchain the
+build section describes. `make c-test` runs the same 18-check board
+test on the C image — either way the monitor loads, CRC-checks and runs
+the eight overlays: SD card, ADXL355, the three-stage recorder pipeline
+and the `Xicrc` instruction (via `.insn` inline asm) included.
 
 ## License
 
