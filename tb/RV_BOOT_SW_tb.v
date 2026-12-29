@@ -1,15 +1,20 @@
 // RV_BOOT_SW_tb
-// The whole board (RV_SYSTEM from the RV_Boot repo) runs the real stack:
-// the flash holds build/boot_flash.hex (resident image, overlay
-// directory, two overlays). Checks that
+// The whole board (RV_SYSTEM from the RV_Boot repo) runs the real stack,
+// with an SD card model and a 3 axis accelerometer model on the IO SPI
+// bus, chip selects on GPIO 4 and 5. The flash holds build/boot_flash.hex
+// (resident image, overlay directory, five overlays). Checks that
 //   1. the boot load happens once, with the core held in reset;
 //   2. the code SRAM holds the first 2 KB of the flash word for word;
 //   3. UART0 prints exactly the expected transcript: the resident banner,
 //      overlay 0, overlay 1 (whose DMA copy and zero passed), overlay 2
-//      (whose Xicrc instruction checks matched), then idle - which means
-//      the overlays came off the flash by DMA with good CRCs and chained;
+//      (whose Xicrc instruction checks matched), overlay 3 (SD init and a
+//      DMA block read whose hardware CRC matched the card's), overlay 4
+//      (the accelerometer sample, by DMA), then idle;
 //   4. no trap parked the chip (GPIO OUT [15:8] stays 0), the os
-//      heartbeat kept flipping GPIO 0, and overlay 1 blipped GPIO 1.
+//      heartbeat kept flipping GPIO 0, and overlay 1 blipped GPIO 1;
+//   5. the SD card saw 74+ wake clocks, CMD0, CMD8, ACMD41 and exactly
+//      one block read, and the accelerometer answered WHO_AM_I and
+//      handed out all six sample bytes.
 // Prints "PASS <n> checks" or "FAIL ...".
 `timescale 1ns / 1ps
 module RV_BOOT_SW_tb;
@@ -19,14 +24,29 @@ module RV_BOOT_SW_tb;
 
     wire w_Done, w_TX;
     wire [15:0] w_GPIO_Out, w_GPIO_OE;
+    wire w_SPI_SCK, w_SPI_MOSI;
+
+    /* the IO SPI bus: chip selects are GPIO pins, high until driven */
+    wire w_SD_CS  = w_GPIO_OE[4] ? w_GPIO_Out[4] : 1'b1;
+    wire w_ACC_CS = w_GPIO_OE[5] ? w_GPIO_Out[5] : 1'b1;
+    wire w_SD_MISO, w_ACC_MISO;
+    wire w_SPI_MISO = !w_SD_CS  ? w_SD_MISO  :
+                      !w_ACC_CS ? w_ACC_MISO : 1'b1;
 
     RV_SYSTEM #(.P_FLASH_INIT("build/boot_flash.hex")) dut (
         .i_Clk(r_Clk), .i_Rst(r_Rst), .o_Boot_Done(w_Done),
         .i_GPIO_In(16'h0), .o_GPIO_Out(w_GPIO_Out), .o_GPIO_OE(w_GPIO_OE),
         .i_UART0_RX(1'b1), .i_UART0_CTS_N(1'b0), .o_UART0_TX(w_TX), .o_UART0_RTS_N(),
         .i_UART1_RX(1'b1), .i_UART1_CTS_N(1'b0), .o_UART1_TX(), .o_UART1_RTS_N(),
-        .i_SPI_MISO(1'b0), .o_SPI_SCK(), .o_SPI_MOSI(),
+        .i_SPI_MISO(w_SPI_MISO), .o_SPI_SCK(w_SPI_SCK), .o_SPI_MOSI(w_SPI_MOSI),
         .i_Debug_En(1'b0)
+    );
+
+    RV_SD_MODEL u_sd (
+        .i_SCK(w_SPI_SCK), .i_CS_N(w_SD_CS), .i_MOSI(w_SPI_MOSI), .o_MISO(w_SD_MISO)
+    );
+    RV_ACCEL_MODEL u_accel (
+        .i_SCK(w_SPI_SCK), .i_CS_N(w_ACC_CS), .i_MOSI(w_SPI_MOSI), .o_MISO(w_ACC_MISO)
     );
     defparam dut.u_chip.u_soc.P_BOOT_DELAY = 20'd10;
     defparam dut.u_chip.u_soc.P_UART_DIV   = P_BIT - 1;
@@ -55,13 +75,15 @@ module RV_BOOT_SW_tb;
     always @(w_GPIO_Out[1]) if (!r_Rst) n_Blip = n_Blip + 1;
 
     /* 3. UART0 receiver */
-    localparam N_TEXT = 63;
+    localparam N_TEXT = 92;
     localparam [8*N_TEXT-1:0] c_TEXT = {
-        "monitor+os",   8'h0D, 8'h0A,
-        "ovl0: hello",  8'h0D, 8'h0A,
-        "ovl1: dma ok", 8'h0D, 8'h0A,
-        "ovl2: crc ok", 8'h0D, 8'h0A,
-        "os: idle",     8'h0D, 8'h0A };
+        "monitor+os",     8'h0D, 8'h0A,
+        "ovl0: hello",    8'h0D, 8'h0A,
+        "ovl1: dma ok",   8'h0D, 8'h0A,
+        "ovl2: crc ok",   8'h0D, 8'h0A,
+        "ovl3: sd ok",    8'h0D, 8'h0A,
+        "ovl4: accel ok", 8'h0D, 8'h0A,
+        "os: idle",       8'h0D, 8'h0A };
     reg [8*N_TEXT-1:0] r_Text = 0;
     integer n_Chars = 0, i;
     reg [7:0] r_Ch;
@@ -107,10 +129,11 @@ module RV_BOOT_SW_tb;
         end
         check(n_Bad == 0, "the code SRAM differs from the flash");
 
-        /* 3. the transcript, then a little more for anything extra */
+        /* 3. the transcript, then a little more for anything extra.
+           The SD init runs at the 400 kHz reset divider: slow. */
         fork : text
             wait (n_Chars >= N_TEXT) disable text;
-            begin repeat (1500000) @(posedge r_Clk); disable text; end
+            begin repeat (3000000) @(posedge r_Clk); disable text; end
         join
         repeat (20 * P_BIT) @(posedge r_Clk);
         check(n_Chars == N_TEXT, "UART0 did not send exactly the transcript length");
@@ -121,6 +144,14 @@ module RV_BOOT_SW_tb;
         check(w_GPIO_Out[15:8] == 8'h0, "a trap parked the chip (code on GPIO [15:8])");
         check(n_HB >= 3, "the os heartbeat did not keep flipping GPIO 0");
         check(n_Blip >= 1, "overlay 1 never blipped GPIO 1");
+
+        /* 5. what the SPI devices saw */
+        check(u_sd.n_Pre_Clocks >= 74, "the SD card got fewer than 74 wake clocks");
+        check(u_sd.r_Saw_CMD0 && u_sd.r_Saw_CMD8 && u_sd.r_Saw_ACMD41,
+              "the SD init (CMD0, CMD8, ACMD41) did not all run");
+        check(u_sd.n_Block_Reads == 1, "not exactly one SD block read");
+        check(u_accel.r_Saw_Who, "the accelerometer WHO_AM_I was never read");
+        check(u_accel.n_Out_Reads == 6, "not exactly six accelerometer sample bytes");
 
         if (n_Fail == 0) $display("PASS %0d checks", n_Checks);
         else             $display("FAIL %0d of %0d checks", n_Fail, n_Checks);

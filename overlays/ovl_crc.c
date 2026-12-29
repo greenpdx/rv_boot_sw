@@ -46,6 +46,7 @@ int ovl_main(const struct rv_api *api)
     if (!e || crc != e[2])
         bad = 1;
 
+    api->ovl_next(3);                        /* the SD card overlay */
     if (bad) {
         api->puts("ovl2: fail\r\n");
         return 1;

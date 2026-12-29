@@ -14,10 +14,11 @@
  * Data SRAM 0x0001_0000, 2 KB
  *   0x1_0000 to 0x1_02FF  resident .bss (the resident has no .data:
  *                         monitor/link.ld refuses one)
- *   0x1_0300 to 0x1_03FF  overlay scratch, 256 bytes. An overlay owns it
- *                         while it runs; overlays carry no .data or .bss
- *                         of their own (overlays/link.ld refuses them).
- *   0x1_0400 to 0x1_07FF  the stack, 1 KB, grows down from 0x1_0800
+ *   0x1_0300 to 0x1_04FF  overlay scratch, 512 bytes - a whole SD card
+ *                         block fits. An overlay owns it while it runs;
+ *                         overlays carry no .data or .bss of their own
+ *                         (overlays/link.ld refuses them).
+ *   0x1_0500 to 0x1_07FF  the stack, 768 bytes, grows down from 0x1_0800
  * Flash (the simulated RV_SPI_FLASH is 64 KB)
  *   0x0000  the resident image, 2,048 bytes, what RV_SPI_LOADER loads.
  *           Its last word (code address 0x7FC) is the CRC-16 of its
@@ -57,7 +58,7 @@
 #define DATA_BASE      0x00010000u
 #define RES_BSS_MAX    0x300u
 #define OVL_SCRATCH    0x00010300u
-#define OVL_SCRATCH_SZ 0x100u
+#define OVL_SCRATCH_SZ 0x200u
 #define STACK_TOP      0x00010800u
 
 #define FLASH_DIR      0x0800u             /* overlay directory in flash */
@@ -71,7 +72,12 @@
 #define UART0_BASE     0x10001000u  /* DATA +0x00 STATUS +0x04 (0 TX full,
                                        read DATA: [7:0] byte, [31] empty) */
 #define UART1_BASE     0x10002000u
-#define SPI_BASE       0x10003000u
+#define SPI_BASE       0x10003000u  /* the IO SPI (not the flash): DATA
+                                       +0x00 (write starts a byte), STATUS
+                                       +0x04 (0 BUSY 1 DONE), CTRL +0x08
+                                       (0 CPHA 1 CPOL), DIV +0x0C. Resets
+                                       to 400 kHz for SD card init. Chip
+                                       selects are GPIO pins (below). */
 #define DMA_BASE       0x10004000u  /* CH0 SRC +0x00 DST +0x04 LEN +0x08
                                        CTRL +0x0C STATUS +0x10 CRC +0x14
                                        LEFT +0x18; CH1 at +0x20 */
@@ -82,10 +88,21 @@
 /* DMA CTRL */
 #define DMA_START      0x80000000u
 #define DMA_CRC_ON     0x10u
+#define DMA_FILL(b)    ((uint32_t)(b) << 8) /* the byte MEM_SPI's reads
+                                       drop and SPI_MEM clocks out. A CTRL
+                                       write always sets it: 0 if unsaid. */
 #define DMA_COPY       1u
 #define DMA_FLASH_RD   2u
+#define DMA_MEM_SPI    6u           /* memory out the IO SPI */
+#define DMA_SPI_MEM    7u           /* FILL out the IO SPI, reads to memory */
 #define DMA_ZERO       9u
 /* DMA STATUS: 0 BUSY, 1 DONE, 2 ERROR, [7:4] error code */
+
+/* GPIO pins: 0 the os heartbeat, 1 overlay 1's blip, and the IO SPI
+   chip selects, active low, held high from boot */
+#define PIN_SD_CS      (1u << 4)
+#define PIN_ACC_CS     (1u << 5)
+#define GPIO_DIR_BITS  0x33u
 
 /* error codes on GPIO OUT (see the plan above) */
 #define ERR_MARK       0x8000u

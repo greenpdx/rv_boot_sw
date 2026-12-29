@@ -1,5 +1,5 @@
 # Build the stack with the GNU RISC-V toolchain.
-#   make          build/boot_flash.hex: resident image + two overlays
+#   make          build/boot_flash.hex: resident image + the overlays
 #   make test     run it on the RV_Boot RTL (RTL_TREE=... to point elsewhere)
 #   make size     where the bytes went
 # Set CROSS for another toolchain prefix. The chip is
@@ -12,7 +12,8 @@ OBJCOPY = $(CROSS)objcopy
 OBJDUMP = $(CROSS)objdump
 CFLAGS  = -Os -std=c11 -Wall -Wextra -ffreestanding -fno-builtin -nostdlib -Iinclude
 
-OVLS = build/ovl_hello.bin build/ovl_dma.bin build/ovl_crc.bin
+OVLS = build/ovl_hello.bin build/ovl_dma.bin build/ovl_crc.bin \
+       build/ovl_sd.bin build/ovl_accel.bin
 
 all: build/boot_flash.hex
 

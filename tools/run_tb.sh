@@ -27,7 +27,7 @@ SRC=""
 for f in $(grep -v '^//' "$RTL_TREE/filelist.f"); do
     SRC="$SRC $RTL_TREE/$f"
 done
-iverilog -g2012 -o build/tb.vvp tb/RV_BOOT_SW_tb.v $SRC
+iverilog -g2012 -o build/tb.vvp tb/*.v $SRC
 vvp -n build/tb.vvp > build/tb.log 2>&1 || true
 cat build/tb.log
 grep -q "^PASS" build/tb.log

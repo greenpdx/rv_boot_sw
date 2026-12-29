@@ -50,11 +50,15 @@ What is here instead, optimized for this RTL:
 include/layout.h     the memory and flash plan, the API an overlay gets
 monitor/             start.S, monitor.c, link.ld (resident, 1 KB cap)
 os/                  os.c, the scheduler
-overlays/            ovl_hello.c, ovl_dma.c, ovl_crc.c, link.ld (1 KB cap each)
+overlays/            ovl_hello.c, ovl_dma.c, ovl_crc.c, ovl_sd.c,
+                     ovl_accel.c, link.ld (1 KB cap each)
 tools/
   mk_boot_flash.py   resident + directory + overlays -> boot_flash.hex
   run_tb.sh          the board test, against the RV_Boot RTL
-tb/RV_BOOT_SW_tb.v   the whole board runs the stack; 9 checks
+tb/
+  RV_BOOT_SW_tb.v    the whole board runs the stack; 14 checks
+  RV_SD_MODEL.v      an SD card in SPI mode, real data CRC-16
+  RV_ACCEL_MODEL.v   a 3 axis accelerometer, LIS3DH shaped registers
 ```
 
 ## The memory plan
@@ -67,8 +71,8 @@ Code SRAM, 2 KB, all of it loaded from flash by RV_SPI_LOADER at power-up:
 | 0x400 – 0x7FF | the overlay area |
 
 Data SRAM, 2 KB: resident `.bss` (no `.data` — the linker refuses one, so
-nothing needs copying at start), a 256-byte overlay scratch area at
-0x1_0300, and the stack down from 0x1_0800.
+nothing needs copying at start), a 512-byte overlay scratch area at
+0x1_0300 — a whole SD card block fits — and the stack down from 0x1_0800.
 
 Flash: the resident 2 KB at 0, the overlay directory at 0x800 (magic
 `RVOV`, count, then offset/length/CRC-16/id per overlay), the overlays
@@ -95,7 +99,7 @@ view of the overlay directory (`dir_ent`). Overlays have no
 `.data` or `.bss` (the linker refuses them); they own the scratch area
 and the stack while they run.
 
-The three demo overlays: `ovl_hello` prints and chains; `ovl_dma` runs a
+The five demo overlays: `ovl_hello` prints and chains; `ovl_dma` runs a
 DMA copy-and-zero self check in the scratch area; `ovl_crc` exercises the
 chip's Xicrc custom instruction (`crc rd, rs1, rs2`, custom-0, emitted
 with `.insn` — only the byte form is decoded) against the published
@@ -103,6 +107,20 @@ check value ("123456789" gives 0x29B1), then sums **its own loaded
 image** with the instruction and compares with its directory entry — the
 same CRC the DMA's engine checked as it loaded it, so the instruction,
 the DMA hardware and the build tool all have to agree.
+
+The last two drive the IO SPI port (slot 3 — its own pins, not the
+flash bus; chip selects are GPIO 4 and 5, held high from boot).
+`ovl_sd` talks to an SD card in SPI mode: the standard init at the
+RV_SPI's 400 kHz reset divider (74+ wake clocks, CMD0, CMD8, ACMD41),
+then 25 MHz, CMD17, and the 512-byte block comes into data RAM by **one
+DMA SPI_MEM transfer** — FILL 0xFF clocks out, the bytes land in the
+scratch area, and the DMA's CRC-16 engine sums them. SD data blocks use
+the same CCITT polynomial seeded with 0 instead of 0xFFFF, so seeding
+the engine with 0 makes the card's trailing CRC directly comparable:
+the hardware checks the block, the CPU never touches a data byte.
+`ovl_accel` reads a 3 axis accelerometer (LIS3DH-style registers):
+WHO_AM_I, then the six output bytes OUT_X_L..OUT_Z_H in one
+auto-increment read, again by DMA SPI_MEM into the scratch area.
 
 ## Build and test
 
@@ -120,22 +138,31 @@ make test            # run it on the RV_Boot RTL (RTL_TREE=... to point elsewher
 make size            # where the bytes went
 ```
 
-The board test boots the flash image on `RV_SYSTEM`, and checks the boot
+The board test boots the flash image on `RV_SYSTEM` with an SD card
+model and an accelerometer model on the IO SPI bus, and checks the boot
 load, the code SRAM against the flash, the exact UART transcript, that
-no trap parked the chip, the heartbeat, and overlay 1's GPIO blip:
+no trap parked the chip, the heartbeat, overlay 1's GPIO blip, and what
+the SPI devices saw (the wake clocks, the init commands, exactly one
+block read, WHO_AM_I and all six sample bytes):
 
 ```
 monitor+os
 ovl0: hello
 ovl1: dma ok
 ovl2: crc ok
+ovl3: sd ok
+ovl4: accel ok
 os: idle
 ```
 
-Today the resident image uses 940 of its 1,024 bytes; the three
-overlays use 76, 304 and 272 of 1,024 each. Getting the resident under a
-kilobyte meant letting errors be GPIO codes instead of printed text, and
-trimming the API to what the overlays use.
+The SD model computes the real data CRC-16 as its block goes out; make
+it lie by one bit and the run fails three checks (`ovl3: fail`, the
+error code on GPIO) — the hardware CRC compare is doing real work.
+
+Today the resident image uses 944 of its 1,024 bytes; the five overlays
+use 76, 304, 300, 844 and 400 of 1,024 each. Getting the resident under
+a kilobyte meant letting errors be GPIO codes instead of printed text,
+and trimming the API to what the overlays use.
 
 ## License
 

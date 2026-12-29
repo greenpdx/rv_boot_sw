@@ -15,8 +15,8 @@ void main(void);
 
 void main(void)
 {
-    REG(GPIO_BASE + 0x00) = 0;               /* OUT resets to all ones */
-    REG(GPIO_BASE + 0x10) = 0x3;             /* pins 0 and 1 drive */
+    REG(GPIO_BASE + 0x00) = PIN_SD_CS | PIN_ACC_CS;  /* chip selects high */
+    REG(GPIO_BASE + 0x10) = GPIO_DIR_BITS;   /* 0 and 1, and the selects */
 
     uart_puts("monitor+os\r\n");
 
