@@ -1,6 +1,7 @@
 # Build the stack. Rust is the default language.
 #   make          build/boot_flash.hex: the Rust resident + overlays
 #   make test     run it on the RV_Boot RTL (RTL_TREE=... to point elsewhere)
+#   make jtag-test the same, but the image arrives over the JTAG pins
 #   make c        build/boot_flash_c.hex: the same stack in C
 #   make c-test   run that one
 #   make size     where the bytes went, both languages
@@ -38,6 +39,12 @@ build/boot_flash.hex: rust tools/mk_boot_flash.py
 test: all
 	sh tools/run_tb.sh
 
+# the same image, but the board starts with a BLANK flash and gets it
+# over the JTAG pins (RV_Boot's tools/openocd/jtag_flash.tcl sequence),
+# then boots it and must pass the whole board test
+jtag-test: all
+	TB=tb/RV_JTAG_LOAD_tb.v sh tools/run_tb.sh
+
 # ---- the same stack in C (monitor/, os/, overlays/), the alternate
 # build. Same linker scripts, same overlay ABI, same board test; the
 # two stacks mix freely (either resident runs either language's
@@ -73,4 +80,4 @@ size: rust build/resident.elf $(OVLS:.bin=.elf)
 clean:
 	rm -rf build
 
-.PHONY: all test rust c c-test size clean
+.PHONY: all test jtag-test rust c c-test size clean

@@ -62,6 +62,7 @@ tools/
   run_tb.sh          the board test, against the RV_Boot RTL
 tb/
   RV_BOOT_SW_tb.v    the whole board runs the stack; 18 checks
+  RV_JTAG_LOAD_tb.v  a blank board gets the image over JTAG, then the same
   RV_SD_MODEL.v      an SD card in SPI mode, real data CRC-16
   RV_ACCEL_MODEL.v   an ADXL355 3 axis accelerometer, with a DRDY pin
 ```
@@ -187,6 +188,7 @@ default) and runs there.
 rustup toolchain install nightly -c rust-src
 make                 # build/boot_flash.hex, the Rust stack
 make test            # run it on the RV_Boot RTL (RTL_TREE=... to point elsewhere)
+make jtag-test       # the same, but a blank board gets the image over JTAG
 make c && make c-test  # the same stack in C (build/boot_flash_c.hex)
 make size            # where the bytes went, both languages
 ```
@@ -201,7 +203,14 @@ no trap parked the chip, the heartbeat, overlay 1's GPIO blip, and what
 the SPI devices saw (the wake clocks, the init commands, exactly two
 block reads and one block write whose CRC matched; the ADXL355's IDs
 read, measurement mode on, exactly the 90 sample bytes of ovl4's one
-sample plus ovl5's nine, and a DRDY rise behind every triggered burst):
+sample plus ovl5's nine, and a DRDY rise behind every triggered burst).
+`make jtag-test` runs the same board from a **blank flash**: the bench
+plays debugger on the JTAG pins (GPIO 12-15), halts the wedged core,
+writes the whole ~6 KB image into the flash through the 2 KB data SRAM
+— two sectors erased, three staged chunks, the DMA's CRC-16 checking
+the program pass and a full read-back — pulses reset, and then expects
+everything above of the boot; it is the full-image proof of RV_Boot's
+`tools/openocd/jtag_flash.tcl`. The transcript either way:
 
 ```
 monitor+os
