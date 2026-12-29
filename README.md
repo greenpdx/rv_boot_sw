@@ -194,6 +194,14 @@ overlays unchanged. Measured with this repo's flags:
 | ovl_sd | 844 | 816 |
 | ovl_accel | 504 | 500 |
 
+`-flto` is already in the Rust column (`lto = true`); adding it to the C
+overlays changes nothing — each overlay is a single translation unit,
+so LTO has nothing to merge. It only pays on the three-file resident,
+where it takes C from 944 to 848, four bytes behind Rust's fat-LTO 844.
+All code together: C 2,972 bytes (2,876 with the LTO'd resident), Rust
+2,812 — the Rust stack is the smallest build of this repo. Rust wins
+three overlays, ties hello, and loses only ovl_dma, by 20 bytes.
+
 Written at the same altitude — volatile pokes, nul-terminated strings,
 no `core::fmt`, no reachable panics (`panic = "immediate-abort"` keeps
 the formatting machinery out even in principle) — Rust costs nothing
