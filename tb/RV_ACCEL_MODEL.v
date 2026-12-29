@@ -16,17 +16,53 @@
 //        resets into standby, like the real one.
 //   0x2D POWER_CTL, bit 0 standby, resets to 0x01. Writable.
 // everything else reads 0, writes elsewhere are accepted and dropped.
+// o_DRDY acts the DRDY pin out: in measurement mode a conversion every
+// P_ODR_CLKS of i_Clk raises it, and it stays high until the data
+// registers are read, like the real part - so it only makes a new edge
+// after a read clears it. The chip's DMA takes it as the burst trigger.
 // For the testbench: r_Saw_ID flags a DEVID_AD read, n_Data_Reads
-// counts data register bytes handed out, r_Power shows POWER_CTL.
+// counts data register bytes handed out, r_Power shows POWER_CTL,
+// n_DRDY counts the DRDY rises.
 `timescale 1ns / 1ps
-module RV_ACCEL_MODEL (
+module RV_ACCEL_MODEL #(
+    parameter P_ODR_CLKS = 4096              // clocks a conversion takes
+) (
+    input  i_Clk,
     input  i_SCK,
     input  i_CS_N,
     input  i_MOSI,
-    output o_MISO
+    output o_MISO,
+    output o_DRDY
 );
     reg [7:0] r_Power  = 8'h01;              // standby out of reset
     reg [7:0] r_Sample = 8'd0;               // which sample of the motion
+
+    /* the conversion clock: DRDY up at each tick, down when the data
+       registers are read (r_Sample moved) */
+    reg        r_DRDY = 1'b0;
+    reg [7:0]  r_Sample_Seen = 8'd0;
+    reg [15:0] r_Odr = 16'd0;
+    integer    n_DRDY = 0;
+    assign o_DRDY = r_DRDY;
+
+    always @(posedge i_Clk) begin
+        if (r_Power[0]) begin                // standby: no conversions
+            r_Odr  <= 16'd0;
+            r_DRDY <= 1'b0;
+            r_Sample_Seen <= r_Sample;
+        end
+        else if (r_Sample != r_Sample_Seen) begin
+            r_Sample_Seen <= r_Sample;       // a read took the data
+            r_DRDY        <= 1'b0;
+        end
+        else if (r_Odr == P_ODR_CLKS - 1) begin
+            r_Odr <= 16'd0;
+            if (!r_DRDY) n_DRDY = n_DRDY + 1;
+            r_DRDY <= 1'b1;
+        end
+        else
+            r_Odr <= r_Odr + 16'd1;
+    end
 
     /* the scripted motion: data register a at sample s */
     function [7:0] f_Data(input [7:0] s, input [6:0] a);

@@ -60,7 +60,7 @@ tools/
   mk_boot_flash.py   resident + directory + overlays -> boot_flash.hex
   run_tb.sh          the board test, against the RV_Boot RTL
 tb/
-  RV_BOOT_SW_tb.v    the whole board runs the stack; 17 checks
+  RV_BOOT_SW_tb.v    the whole board runs the stack; 18 checks
   RV_SD_MODEL.v      an SD card in SPI mode, real data CRC-16
   RV_ACCEL_MODEL.v   an ADXL355 3 axis accelerometer
 ```
@@ -134,12 +134,16 @@ overlay in memory at a time, each stage DMA'd into the same 1 KB area
 when the one before chains to it, handing the data on in the scratch
 area and on the card (`REC_CNT`, `REC_DATA`, `REC_LBA` in `layout.h`):
 
-- `ovl_shake` keeps sampling the ADXL355, and when a shake starts (|X|
-  over a threshold) it records it — the recording **is** the SPI
-  access, since each sample is one DMA SPI_MEM transfer and during the
-  shake its destination is the log cursor, so the bytes land in the
-  recording without passing through the CPU. While shaking, the only
-  UART traffic is one `#` tick per sample kept.
+- `ovl_shake` records the ADXL355 **with the core asleep** (this
+  branch): the part's DRDY pin, on GPIO 6, is the DMA's burst trigger,
+  so each conversion fires one framed hardware burst — chip select
+  forced low, the read command, nine data bytes straight to the log —
+  and the sensor clocks its own recording. The overlay reads one manual
+  sample (DRDY only makes a new edge after a read clears it), arms the
+  channel for eight bursts, and sleeps in WFI on the DMA interrupt;
+  `mstatus.MIE` stays 0, so WFI wakes on pending alone and the stack
+  still has no trap handler. The core executes nothing per sample and
+  wakes once, when the whole recording is parked.
 - `ovl_sdwr` parks the recording on the SD card: one CMD24, and the
   512-byte block goes out by **one DMA MEM_SPI transfer** — and since
   the engine's CRC-16, seeded 0, is exactly the SD data CRC, the sum it
@@ -153,9 +157,17 @@ area and on the card (`REC_CNT`, `REC_DATA`, `REC_LBA` in `layout.h`):
   bytes to turn them into hex.
 
 The testbench's accelerometer model acts out a scripted motion (quiet,
-five shake samples, quiet), its SD card model stores the written block
-(after checking the write CRC) and serves it back, and the transcript
-check proves the shipped dump is exactly those five samples.
+five shake samples, quiet) and a DRDY pin — a conversion every 20 µs
+raises it, a data read clears it, like the real part — its SD card
+model stores the written block (after checking the write CRC) and
+serves it back, and the transcript check proves the shipped dump is
+exactly the eight recorded conversions.
+
+This branch (`dma-trig-burst`) needs the RV_Boot branch of the same
+name: the DMA's triggered SPI_MEM bursts (CTRL bits BURST, TRG and CMD,
+the per-channel CNT register, the CS force onto GPIO 5 and the trigger
+from GPIO 6) are new RTL, prototyped there for a v2 of the chip. The
+signed-off die does not have them.
 
 ## Build and test
 
@@ -179,8 +191,8 @@ load, the code SRAM against the flash, the exact UART transcript, that
 no trap parked the chip, the heartbeat, overlay 1's GPIO blip, and what
 the SPI devices saw (the wake clocks, the init commands, exactly two
 block reads and one block write whose CRC matched; the ADXL355's IDs
-read, measurement mode on, exactly the 81 sample bytes of ovl4's one
-sample plus ovl5's eight):
+read, measurement mode on, exactly the 90 sample bytes of ovl4's one
+sample plus ovl5's nine, and a DRDY rise behind every triggered burst):
 
 ```
 monitor+os
@@ -189,24 +201,32 @@ ovl1: dma ok
 ovl2: crc ok
 ovl3: sd ok
 ovl4: accel ok
-ovl5:#####
 ovl5: rec ok
 ovl6: wr ok
+000100000200000300
 4321508300000f03a0
 4421508400000f04a0
 4521508500000f05a0
 4621508600000f06a0
 4721508700000f07a0
+000100000200000300
+000100000200000300
 ovl7: ship ok
 os: idle
 ```
+
+(No live ticks from ovl5 any more: during the recording the core is in
+WFI, and the dump brackets the five-sample shake with the quiet
+conversions around it.)
 
 The SD model computes the real data CRC-16 as its block goes out; make
 it lie by one bit and the run fails three checks (`ovl3: fail`, the
 error code on GPIO) — the hardware CRC compare is doing real work.
 
 Today the resident image uses 944 of its 1,024 bytes; the eight
-overlays use 76, 304, 300, 844, 536, 588, 496 and 676 of 1,024 each.
+overlays use 76, 304, 300, 844, 536, 420, 496 and 676 of 1,024 each
+(arming the hardware and sleeping is less code than the polling
+recorder: ovl_shake dropped from 588 to 420).
 Getting the resident under a kilobyte meant letting errors be GPIO
 codes instead of printed text, and trimming the API to what the
 overlays use.
@@ -232,7 +252,7 @@ overlays unchanged. Measured with this repo's flags:
 | ovl_crc | 300 | 252 |
 | ovl_sd | 844 | 816 |
 | ovl_accel | 536 | 516 |
-| ovl_shake | 588 | 600 |
+| ovl_shake | 420 | 392 |
 | ovl_sdwr | 496 | 504 |
 | ovl_ship | 676 | 724 |
 
@@ -240,10 +260,11 @@ overlays unchanged. Measured with this repo's flags:
 overlays changes nothing — each overlay is a single translation unit,
 so LTO has nothing to merge. It only pays on the three-file resident,
 where it takes C from 944 to 848, four bytes behind Rust's fat-LTO 844.
-All code together: C 4,764 bytes (4,668 with the LTO'd resident), Rust
-4,656 — the Rust stack is still the smallest build of this repo, if
-only just. Per overlay it goes both ways: Rust wins ovl_crc, ovl_sd
-and ovl_accel, ties hello, and loses the other four by 8 to 48 bytes.
+All code together: C 4,596 bytes (4,500 with the LTO'd resident), Rust
+4,448 — the Rust stack is still the smallest build of this repo. Per
+overlay it goes both ways: Rust wins ovl_crc, ovl_sd, ovl_accel and
+ovl_shake (the CSR/WFI inline asm costs it nothing), ties hello, and
+loses the other three by 8 to 48 bytes.
 
 Written at the same altitude — volatile pokes, nul-terminated strings,
 no `core::fmt`, no reachable panics (`panic = "immediate-abort"` keeps
@@ -259,7 +280,7 @@ rustup toolchain install nightly -c rust-src
 make rust-test       # build the Rust stack, boot it on the RTL
 ```
 
-`make rust-test` runs the same 17-check board test on
+`make rust-test` runs the same 18-check board test on
 `build/boot_flash_rust.hex` — the Rust monitor loading, CRC-checking
 and running the eight Rust overlays, SD card, ADXL355, the three-stage
 recorder pipeline and the `Xicrc` instruction (via `.insn` inline asm)

@@ -10,19 +10,21 @@
 //      (whose Xicrc instruction checks matched), overlay 3 (SD init and a
 //      DMA block read whose hardware CRC matched the card's), overlay 4
 //      (the ADXL355 sample, by DMA), then the recorder pipeline, one
-//      overlay in memory at a time: overlay 5 (the shake recorder: one
-//      '#' tick per shake sample while it records by DMA), overlay 6
-//      (the recording written to the SD card by one DMA MEM_SPI
-//      transfer, the engine's CRC sum sent as the block's write CRC),
-//      overlay 7 (the block read back from the card by DMA and shipped
-//      out the UART as hex - the model's scripted motion, exactly),
-//      then idle;
+//      overlay in memory at a time: overlay 5 (the recorder: the
+//      ADXL355's DRDY pin, GPIO 6, triggers one framed DMA burst per
+//      conversion while the core sleeps in WFI - the sensor clocks its
+//      own recording), overlay 6 (the recording written to the SD card
+//      by one DMA MEM_SPI transfer, the engine's CRC sum sent as the
+//      block's write CRC), overlay 7 (the block read back from the card
+//      by DMA and shipped out the UART as hex - the model's scripted
+//      motion, exactly), then idle;
 //   4. no trap parked the chip (GPIO OUT [15:8] stays 0), the os
 //      heartbeat kept flipping GPIO 0, and overlay 1 blipped GPIO 1;
 //   5. the SD card saw 74+ wake clocks, CMD0, CMD8, ACMD41, exactly two
 //      block reads and one block write whose CRC matched, and the
-//      ADXL355 had its IDs read, was put in measurement mode, and
-//      handed out exactly the 81 sample bytes of the scripted motion.
+//      ADXL355 had its IDs read, was put in measurement mode, handed
+//      out exactly the 90 sample bytes of the scripted motion, and
+//      raised DRDY for every conversion the DMA recorded.
 // Prints "PASS <n> checks" or "FAIL ...".
 `timescale 1ns / 1ps
 `ifndef FLASH_HEX
@@ -40,13 +42,14 @@ module RV_BOOT_SW_tb;
     /* the IO SPI bus: chip selects are GPIO pins, high until driven */
     wire w_SD_CS  = w_GPIO_OE[4] ? w_GPIO_Out[4] : 1'b1;
     wire w_ACC_CS = w_GPIO_OE[5] ? w_GPIO_Out[5] : 1'b1;
-    wire w_SD_MISO, w_ACC_MISO;
+    wire w_SD_MISO, w_ACC_MISO, w_ACC_DRDY;
     wire w_SPI_MISO = !w_SD_CS  ? w_SD_MISO  :
                       !w_ACC_CS ? w_ACC_MISO : 1'b1;
 
     RV_SYSTEM #(.P_FLASH_INIT(`FLASH_HEX)) dut (
         .i_Clk(r_Clk), .i_Rst(r_Rst), .o_Boot_Done(w_Done),
-        .i_GPIO_In(16'h0), .o_GPIO_Out(w_GPIO_Out), .o_GPIO_OE(w_GPIO_OE),
+        .i_GPIO_In({9'b0, w_ACC_DRDY, 6'b0}),   // DRDY on GPIO 6, the DMA's trigger
+        .o_GPIO_Out(w_GPIO_Out), .o_GPIO_OE(w_GPIO_OE),
         .i_UART0_RX(1'b1), .i_UART0_CTS_N(1'b0), .o_UART0_TX(w_TX), .o_UART0_RTS_N(),
         .i_UART1_RX(1'b1), .i_UART1_CTS_N(1'b0), .o_UART1_TX(), .o_UART1_RTS_N(),
         .i_SPI_MISO(w_SPI_MISO), .o_SPI_SCK(w_SPI_SCK), .o_SPI_MOSI(w_SPI_MOSI),
@@ -57,7 +60,8 @@ module RV_BOOT_SW_tb;
         .i_SCK(w_SPI_SCK), .i_CS_N(w_SD_CS), .i_MOSI(w_SPI_MOSI), .o_MISO(w_SD_MISO)
     );
     RV_ACCEL_MODEL u_accel (
-        .i_SCK(w_SPI_SCK), .i_CS_N(w_ACC_CS), .i_MOSI(w_SPI_MOSI), .o_MISO(w_ACC_MISO)
+        .i_Clk(r_Clk), .i_SCK(w_SPI_SCK), .i_CS_N(w_ACC_CS), .i_MOSI(w_SPI_MOSI),
+        .o_MISO(w_ACC_MISO), .o_DRDY(w_ACC_DRDY)
     );
     defparam dut.u_chip.u_soc.P_BOOT_DELAY = 20'd10;
     defparam dut.u_chip.u_soc.P_UART_DIV   = P_BIT - 1;
@@ -86,7 +90,7 @@ module RV_BOOT_SW_tb;
     always @(w_GPIO_Out[1]) if (!r_Rst) n_Blip = n_Blip + 1;
 
     /* 3. UART0 receiver */
-    localparam N_TEXT = 246;
+    localparam N_TEXT = 294;
     localparam [8*N_TEXT-1:0] c_TEXT = {
         "monitor+os",     8'h0D, 8'h0A,
         "ovl0: hello",    8'h0D, 8'h0A,
@@ -94,14 +98,16 @@ module RV_BOOT_SW_tb;
         "ovl2: crc ok",   8'h0D, 8'h0A,
         "ovl3: sd ok",    8'h0D, 8'h0A,
         "ovl4: accel ok", 8'h0D, 8'h0A,
-        "ovl5:#####",     8'h0D, 8'h0A,  // a tick a shake sample, live
-        "ovl5: rec ok",   8'h0D, 8'h0A,
-        "ovl6: wr ok",    8'h0D, 8'h0A,  // the recording is on the card
-        "4321508300000f03a0", 8'h0D, 8'h0A,  // read back from the card
-        "4421508400000f04a0", 8'h0D, 8'h0A,
+        "ovl5: rec ok",   8'h0D, 8'h0A,  // recorded in its sleep: DRDY
+        "ovl6: wr ok",    8'h0D, 8'h0A,  // clocked the DMA, not the core
+        "000100000200000300", 8'h0D, 8'h0A,  // read back from the card:
+        "4321508300000f03a0", 8'h0D, 8'h0A,  // quiet, the five-sample
+        "4421508400000f04a0", 8'h0D, 8'h0A,  // shake, quiet again
         "4521508500000f05a0", 8'h0D, 8'h0A,
         "4621508600000f06a0", 8'h0D, 8'h0A,
         "4721508700000f07a0", 8'h0D, 8'h0A,
+        "000100000200000300", 8'h0D, 8'h0A,
+        "000100000200000300", 8'h0D, 8'h0A,
         "ovl7: ship ok",  8'h0D, 8'h0A,
         "os: idle",       8'h0D, 8'h0A };
     reg [8*N_TEXT-1:0] r_Text = 0;
@@ -175,8 +181,10 @@ module RV_BOOT_SW_tb;
         check(u_sd.r_WCRC_OK, "the written block's CRC did not match");
         check(u_accel.r_Saw_ID, "the ADXL355 ID registers were never read");
         check(u_accel.r_Power == 8'h00, "the ADXL355 was never put in measurement mode");
-        check(u_accel.n_Data_Reads == 81,
-              "not exactly 81 ADXL355 sample bytes (ovl4's one + ovl5's eight)");
+        check(u_accel.n_Data_Reads == 90,
+              "not exactly 90 ADXL355 sample bytes (ovl4's one + ovl5's nine)");
+        check(u_accel.n_DRDY >= 9,
+              "too few DRDY rises for the eight triggered bursts");
 
         if (n_Fail == 0) $display("PASS %0d checks", n_Checks);
         else             $display("FAIL %0d of %0d checks", n_Fail, n_Checks);

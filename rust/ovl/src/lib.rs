@@ -11,6 +11,8 @@ use core::ptr::{read_volatile, write_volatile};
 pub const GPIO: u32 = 0x1000_0000;
 pub const SPI: u32 = 0x1000_3000;
 pub const DMA: u32 = 0x1000_4000;
+pub const IRQ_CTRL: u32 = 0x1000_6000;
+pub const IRQ_LINE_DMA: u32 = 1 << 4;
 
 pub const OVL_BASE: u32 = 0x400;
 pub const OVL_SCRATCH: u32 = 0x1_0300;
@@ -25,11 +27,20 @@ pub const REC_LBA: u32 = 10;
 
 pub const DMA_START: u32 = 0x8000_0000;
 pub const DMA_CRC_ON: u32 = 0x10;
+pub const DMA_IRQ_ON: u32 = 0x20;
+/// Each burst waits for the trigger pin (the ADXL355's DRDY).
+pub const DMA_TRG: u32 = 0x40;
+/// SPI_MEM as CNT framed bursts: CS forced low, CMD out, LEN bytes in.
+pub const DMA_BURST: u32 = 0x80;
 pub const DMA_MEM_SPI: u32 = 6;
 pub const DMA_SPI_MEM: u32 = 7;
 /// A CTRL write always latches FILL from bits [15:8]: say 0xFF out loud.
 pub const fn dma_fill(b: u32) -> u32 {
     b << 8
+}
+/// The byte a burst leads with, CTRL bits [23:16].
+pub const fn dma_cmd(b: u32) -> u32 {
+    b << 16
 }
 
 pub const PIN_SD_CS: u32 = 1 << 4;

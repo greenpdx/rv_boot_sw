@@ -87,17 +87,26 @@
                                        selects are GPIO pins (below). */
 #define DMA_BASE       0x10004000u  /* CH0 SRC +0x00 DST +0x04 LEN +0x08
                                        CTRL +0x0C STATUS +0x10 CRC +0x14
-                                       LEFT +0x18; CH1 at +0x20 */
-#define IRQ_BASE       0x10006000u
+                                       LEFT +0x18 CNT +0x1C; CH1 at +0x20 */
+#define IRQ_BASE       0x10006000u /* PENDING +0x00 ENABLE +0x04; the DMA
+                                       is line 4. mie.MEIE + wfi sleeps on
+                                       it with no trap handler: WFI wakes
+                                       on pending while mstatus.MIE is 0 */
+#define IRQ_LINE_DMA   (1u << 4)
 #define WDT_BASE       0x10007000u
 #define MTIME_LO       0x0200BFF8u  /* 1 MHz with the chip's P_TIMER_DIV */
 
 /* DMA CTRL */
 #define DMA_START      0x80000000u
 #define DMA_CRC_ON     0x10u
+#define DMA_IRQ_ON     0x20u
+#define DMA_TRG        0x40u        /* each burst waits for the trigger pin */
+#define DMA_BURST      0x80u        /* SPI_MEM as CNT framed bursts: CS
+                                       forced low, CMD out, LEN bytes in */
 #define DMA_FILL(b)    ((uint32_t)(b) << 8) /* the byte MEM_SPI's reads
                                        drop and SPI_MEM clocks out. A CTRL
                                        write always sets it: 0 if unsaid. */
+#define DMA_CMD(b)     ((uint32_t)(b) << 16) /* the byte a burst leads with */
 #define DMA_COPY       1u
 #define DMA_FLASH_RD   2u
 #define DMA_MEM_SPI    6u           /* memory out the IO SPI */
@@ -106,9 +115,12 @@
 /* DMA STATUS: 0 BUSY, 1 DONE, 2 ERROR, [7:4] error code */
 
 /* GPIO pins: 0 the os heartbeat, 1 overlay 1's blip, and the IO SPI
-   chip selects, active low, held high from boot */
+   chip selects, active low, held high from boot. The chip's DMA forces
+   pin 5 low during a burst (P_DMA_CS_PIN) and takes pin 6, the
+   ADXL355's DRDY, as the burst trigger (P_DMA_TRIG_PIN). */
 #define PIN_SD_CS      (1u << 4)
 #define PIN_ACC_CS     (1u << 5)
+#define PIN_ACC_DRDY   (1u << 6)    /* input: the burst trigger */
 #define GPIO_DIR_BITS  0x33u
 
 /* error codes on GPIO OUT (see the plan above) */

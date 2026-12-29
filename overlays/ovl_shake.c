@@ -1,16 +1,17 @@
-/* ovl_shake.c  overlay 5, the first stage of the recorder pipeline:
- * listen to the ADXL355 and, when a shake starts (|X| over a
- * threshold), record it - and the recording is the SPI access itself:
- * every sample is one DMA SPI_MEM transfer, and while the shake lasts
- * its destination is the log cursor, so the part's bytes land in the
- * recording without ever passing through the CPU. While shaking, the
- * only UART traffic is one tick ('#') per sample kept. When the motion
- * quiets down the overlay leaves the recording in the scratch area
- * (REC_CNT, REC_DATA - layout.h, the pipeline's contract) and chains to
- * ovl_sdwr, which parks it on the SD card: one overlay in memory at a
- * time, the data handed on in RAM. The testbench model acts the motion
- * out: two quiet samples, five shake samples, quiet again (ovl_accel
- * consumed sample 0 before this overlay runs). */
+/* ovl_shake.c  overlay 5, the first stage of the recorder pipeline,
+ * the triggered-burst edition: the recording runs with the core asleep.
+ * The ADXL355's DRDY pin is wired to the DMA's burst trigger (GPIO 6),
+ * so the sensor itself clocks the sampling: at each conversion the DMA
+ * runs one framed burst - chip select forced low, the read command,
+ * nine data bytes straight to the log - and the core executes nothing.
+ * This overlay arms the channel (N_SMP bursts, DST walking REC_DATA),
+ * sleeps in WFI on the DMA interrupt - mstatus.MIE stays 0, so no trap
+ * is taken and no handler exists, WFI wakes on pending alone - and
+ * wakes once, when the whole recording is parked. One manual sample is
+ * read first: DRDY may already be high, and it only makes a new edge
+ * after a read clears it. Hands the log on (REC_CNT, REC_DATA -
+ * layout.h, the pipeline's contract) and chains to ovl_sdwr: one
+ * overlay in memory at a time, the data handed on in RAM. */
 #include "layout.h"
 
 #define REG(a)    (*(volatile uint32_t *)(a))
@@ -23,10 +24,12 @@
 #define DMA_LEN   REG(DMA_BASE + 0x08)
 #define DMA_CTRL  REG(DMA_BASE + 0x0C)
 #define DMA_STAT  REG(DMA_BASE + 0x10)
+#define DMA_CNT   REG(DMA_BASE + 0x1C)
+#define IRQ_EN    REG(IRQ_BASE + 0x04)
 
-#define TH       0x10000                     /* |X| above this is a shake */
-#define MAX_SMP  32u                         /* give up, motion or not */
-#define LOG_MAX  ((OVL_SCRATCH_SZ - 4u) / 9u)  /* 56 samples after REC_CNT */
+#define N_SMP    8u                          /* conversions to record */
+#define RD(a)    ((uint32_t)(a) << 1 | 1u)   /* ADXL355 read, increments */
+#define MIE_MEIE (1u << 11)
 
 static uint32_t xfer(uint32_t b)
 {
@@ -35,63 +38,46 @@ static uint32_t xfer(uint32_t b)
     return SPI_DATA & 0xFFu;
 }
 
-/* 3 bytes, 20 bits left justified, MSB first, to a signed sample */
-static int32_t axis(const volatile uint8_t *p)
-{
-    uint32_t v = (uint32_t)p[0] << 12 | (uint32_t)p[1] << 4 | p[2] >> 4;
-    return (int32_t)(v << 12) >> 12;
-}
-
-/* one sample, XDATA3..ZDATA1, nine bytes by DMA straight to dst */
-static uint32_t sample(volatile uint8_t *dst)
-{
-    uint32_t r;
-    GPIO_CLR = PIN_ACC_CS;
-    xfer(0x08u << 1 | 1u);                   /* XDATA3, and it increments */
-    DMA_DST  = (uint32_t)dst;
-    DMA_LEN  = 9;
-    DMA_CTRL = DMA_START | DMA_FILL(0xFF) | DMA_SPI_MEM;
-    while ((r = DMA_STAT) & 1u) ;
-    DMA_STAT = 6u;
-    GPIO_SET = PIN_ACC_CS;
-    return r & 4u;                           /* ERROR */
-}
-
 __attribute__((section(".text.entry")))
 int ovl_main(const struct rv_api *api)
 {
-    volatile uint8_t *log = (volatile uint8_t *)REC_DATA;
-    uint32_t i, j, n = 0, bad = 0;
-    int rec = 0;
+    uint32_t s, bad = 0;
 
     api->dma_zero((void *)OVL_SCRATCH, OVL_SCRATCH_SZ);
     SPI_DIV = 9;                             /* 10 MHz, the part's limit */
-    api->puts("ovl5:");
 
-    for (i = 0; i < MAX_SMP; i++) {
-        volatile uint8_t *at = log + n * 9u;
-        if (sample(at)) {
-            bad = 1;
-            break;
-        }
-        int32_t x = axis(at);
-        if (x < 0)
-            x = -x;
-        if (x > TH) {                        /* shaking: keep it, tick */
-            rec = 1;
-            if (n < LOG_MAX - 1u)
-                n++;
-            api->putc('#');
-        } else if (rec)
-            break;                           /* the shake ended */
-    }
-    api->puts("\r\n");
-    if (i == MAX_SMP || n == 0)
+    /* the manual sample that clears a held DRDY; its bytes land where
+       burst 1 lands next, so nothing stale survives */
+    GPIO_CLR = PIN_ACC_CS;
+    xfer(RD(0x08u));                         /* XDATA3, and it increments */
+    DMA_DST  = REC_DATA;
+    DMA_LEN  = 9;
+    DMA_CTRL = DMA_START | DMA_FILL(0xFF) | DMA_SPI_MEM;
+    while ((s = DMA_STAT) & 1u) ;
+    DMA_STAT = 6u;
+    GPIO_SET = PIN_ACC_CS;
+    if (s & 4u)
         bad = 1;
 
-    for (j = 0; j < 9; j++)                  /* the sample that ended it */
-        log[n * 9u + j] = 0;
-    *(volatile uint32_t *)REC_CNT = n;       /* the hand-off */
+    /* arm N_SMP bursts, one per DRDY edge, and sleep through them */
+    if (!bad) {
+        DMA_DST = REC_DATA;
+        DMA_LEN = 9;
+        DMA_CNT = N_SMP;
+        IRQ_EN  = IRQ_LINE_DMA;
+        __asm__ volatile ("csrs mie, %0" :: "r"(MIE_MEIE));
+        DMA_CTRL = DMA_START | DMA_BURST | DMA_TRG | DMA_IRQ_ON
+                 | DMA_CMD(RD(0x08u)) | DMA_FILL(0xFF) | DMA_SPI_MEM;
+        while (!((s = DMA_STAT) & 6u))
+            __asm__ volatile ("wfi");
+        __asm__ volatile ("csrc mie, %0" :: "r"(MIE_MEIE));
+        IRQ_EN   = 0;
+        DMA_STAT = 6u;                       /* DONE off, the IRQ with it */
+        if (s & 4u)
+            bad = 1;
+    }
+
+    *(volatile uint32_t *)REC_CNT = bad ? 0 : N_SMP;   /* the hand-off */
 
     api->ovl_next(6);                        /* park it on the SD card */
     api->puts(bad ? "ovl5: fail\r\n" : "ovl5: rec ok\r\n");
