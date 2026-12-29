@@ -1,0 +1,11 @@
+[package]
+name = "rv-ovl"
+version = "0.1.0"
+edition = "2021"
+
+# The five overlays in no_std Rust, one bin each (src/bin/ovl_*.rs),
+# ports of overlays/ovl_*.c: same entry ABI (ovl_main at the overlay
+# area's first instruction, the repr(C) API table in a0), same linker
+# script (overlays/link.ld, via build.rs), same console lines, so the
+# testbench cannot tell which language booted. The workspace root's
+# release profile (opt-level z, fat LTO, panic immediate-abort) applies.

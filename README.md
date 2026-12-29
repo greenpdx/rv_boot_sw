@@ -19,8 +19,9 @@ behind on purpose:
 - **No Embassy, no HAL.** The big chip's Rust stack does not fit in 2 KB
   and would hide the point. The primary build is plain C and one page of
   assembly, with the same GNU toolchain as the hardware repo's firmware —
-  though the resident also exists as an alternate build in bare Rust
-  (`rust/`, below), which lands within 4 bytes of the LTO'd C.
+  though the whole stack also exists as an alternate build in bare Rust
+  (`rust/`, below), resident and overlays both, byte for byte
+  competitive with the LTO'd C.
 
 What is here instead, optimized for this RTL:
 
@@ -171,18 +172,27 @@ use 76, 304, 300, 844 and 504 of 1,024 each. Getting the resident under
 a kilobyte meant letting errors be GPIO codes instead of printed text,
 and trimming the API to what the overlays use.
 
-## The resident in Rust
+## The stack in Rust
 
-`rust/` holds the same resident, ported 1:1 to `no_std` Rust: same
-linker script (the 1 KB cap and the no-`.data` ASSERT included), same
-`repr(C)` function-pointer API, so the C overlays run on it unchanged.
-Measured with this repo's flags:
+`rust/` holds the whole stack — the resident and all five overlays —
+ported 1:1 to `no_std` Rust: same linker scripts (the 1 KB caps and the
+no-`.data` ASSERTs included), same `repr(C)` function-pointer API, so
+the two languages mix freely: either resident runs either language's
+overlays unchanged. Measured with this repo's flags:
 
 | resident (monitor + os) | text | bss |
 |---|---|---|
 | C, `-Os` | 944 | 108 |
 | C, `-Os -flto` | 848 | 108 |
 | Rust, `opt-level="z"`, LTO | 844 | 108 |
+
+| overlay | C | Rust |
+|---|---|---|
+| ovl_hello | 76 | 76 |
+| ovl_dma | 304 | 324 |
+| ovl_crc | 300 | 252 |
+| ovl_sd | 844 | 816 |
+| ovl_accel | 504 | 500 |
 
 Written at the same altitude — volatile pokes, nul-terminated strings,
 no `core::fmt`, no reachable panics (`panic = "immediate-abort"` keeps
@@ -195,12 +205,13 @@ on), so the build needs a nightly toolchain with `rust-src` and builds
 
 ```sh
 rustup toolchain install nightly -c rust-src
-make rust-test       # build the Rust resident, boot it on the RTL
+make rust-test       # build the Rust stack, boot it on the RTL
 ```
 
 `make rust-test` runs the same 15-check board test on
-`build/boot_flash_rust.hex` — the Rust monitor loading and checking the
-five C overlays, SD card and ADXL355 included.
+`build/boot_flash_rust.hex` — the Rust monitor loading, CRC-checking
+and running the five Rust overlays, SD card, ADXL355 and the `Xicrc`
+instruction (via `.insn` inline asm) included.
 
 ## License
 

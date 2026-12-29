@@ -1,5 +1,8 @@
 cargo-features = ["panic-immediate-abort"]
 
+[workspace]
+members = ["ovl"]
+
 [package]
 name = "rv-resident"
 version = "0.1.0"

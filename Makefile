@@ -38,18 +38,24 @@ build/boot_flash.hex: build/resident.bin $(OVLS) tools/mk_boot_flash.py
 test: all
 	sh tools/run_tb.sh
 
-# ---- the alternate resident, in Rust (rust/). Needs a nightly
-# toolchain with rust-src: there is no built-in riscv32ima target, so
-# core is built from source for rust/riscv32ima.json. Same linker
-# script, same overlay ABI, same board test.
-RUST_ELF = rust/target/riscv32ima/release/rv-resident
+# ---- the alternate stack, in Rust (rust/): the resident and all five
+# overlays. Needs a nightly toolchain with rust-src: there is no
+# built-in riscv32ima target, so core is built from source for
+# rust/riscv32ima.json. Same linker scripts, same overlay ABI, same
+# board test; the two stacks mix freely (either resident runs either
+# language's overlays).
+RUST_REL   = rust/target/riscv32ima/release
+RUST_NAMES = hello dma crc sd accel
+RUST_OVLS  = $(RUST_NAMES:%=build/ovl_%_rs.bin)
 
 rust: | build
-	cd rust && cargo +nightly build --release
-	$(OBJCOPY) -O binary $(RUST_ELF) build/resident_rust.bin
+	cd rust && cargo +nightly build --release --workspace
+	$(OBJCOPY) -O binary $(RUST_REL)/rv-resident build/resident_rust.bin
+	for n in $(RUST_NAMES); do \
+	    $(OBJCOPY) -O binary $(RUST_REL)/ovl_$$n build/ovl_$${n}_rs.bin; done
 
-build/boot_flash_rust.hex: rust $(OVLS) tools/mk_boot_flash.py
-	python3 tools/mk_boot_flash.py -o $@ build/resident_rust.bin $(OVLS)
+build/boot_flash_rust.hex: rust tools/mk_boot_flash.py
+	python3 tools/mk_boot_flash.py -o $@ build/resident_rust.bin $(RUST_OVLS)
 
 rust-test: build/boot_flash_rust.hex
 	FLASH_HEX=build/boot_flash_rust.hex sh tools/run_tb.sh
